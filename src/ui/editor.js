@@ -1,6 +1,6 @@
-/* global Texto, h, boton, por, fuentes, fuenteDe, fondoDe, cajasDe, urlVideo, guardar, seguro, avisar, confirmar, pintar, elegirFragmento, FONDOS, D, id, lienzo, ir, vista:writable */
+/* global Texto, h, boton, por, fuentes, fuenteDe, fondoDe, cajasDe, urlVideo, guardar, seguro, avisar, confirmar, pintar, elegirFragmento, desdeDe, base, FONDOS, D, id, lienzo, ir, vista:writable */
 // Editor visual de un reel. Cada cambio se guarda solo; se puede deshacer y rehacer.
-let editor = null;
+let editor = null, conSonido = true;
 const HEX = /^#[0-9a-f]{6}$/i;
 const COLORES = ['#ffffff', '#000000', '#f6ead7', '#f7c6d4', '#d3263a', '#6d1a36', '#d9ccf2', '#0a8397', '#ffd84d', '#1e8a4c'];
 const limitar = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -131,11 +131,24 @@ function abrirEditor(reel) {
   });
 
   // ---------- reproducción ----------
+  // suena lo mismo que llevará el reel: el fragmento de la canción y, si se eligió, el sonido del video
+  const son = D.audioPropio ? h('audio', { src: `${base}/audios/${D.audioPropio.id}.m4a`, preload: 'auto' }) : null;
+  const hayAudio = !!son || (D.sonido && v.audio);
+  const lugar = () => desdeDe(reel) + Math.max(0, vid.currentTime - d.inicio);
+  function sonar() {
+    vid.muted = !(conSonido && D.sonido);
+    if (!son) return;
+    if (vid.paused || !conSonido) return son.pause();
+    const t = lugar();
+    if (t >= son.duration) return son.pause();
+    if (Math.abs(son.currentTime - t) > 0.15) son.currentTime = t;
+    if (son.paused) son.play().catch(() => {});
+  }
   function cuadro() {
     if (vid.currentTime >= fin() - 0.02 || vid.ended) { vid.currentTime = d.inicio; if (vid.ended) vid.play(); }
-    dibujar(); aguja(); raf = requestAnimationFrame(cuadro);
+    sonar(); dibujar(); aguja(); raf = requestAnimationFrame(cuadro);
   }
-  function pausar() { cancelAnimationFrame(raf); vid.pause(); bPlay.textContent = 'Reproducir'; }
+  function pausar() { cancelAnimationFrame(raf); vid.pause(); son?.pause(); bPlay.textContent = 'Reproducir'; }
   function reproducir() {
     if (!vid.paused) return pausar();
     if (vid.currentTime < d.inicio || vid.currentTime >= fin() - 0.05) vid.currentTime = d.inicio;
@@ -247,6 +260,8 @@ function abrirEditor(reel) {
   }
 
   // ---------- armado ----------
+  const nombreSonido = () => (!hayAudio ? 'Sin audio' : conSonido ? 'Sonido: sí' : 'Sonido: no');
+  const bSonido = boton(nombreSonido(), () => { conSonido = !conSonido; bSonido.textContent = nombreSonido(); sonar(); }, 'm', { disabled: !hayAudio, title: hayAudio ? '' : 'Sube tu canción en Cuentas para que el reel lleve audio' });
   const bPlay = boton('Reproducir', reproducir, 'm'), bAtras = boton('Deshacer', () => saltar(-1), 'm'), bAdelante = boton('Rehacer', () => saltar(1), 'm');
   function botones() { bAtras.disabled = paso === 0; bAdelante.disabled = paso === historia.length - 1; }
   const salir = () => ir(editor.volver);
@@ -259,7 +274,7 @@ function abrirEditor(reel) {
         await guardar(); salir();
       }), 'm'), boton('Listo', salir, 'p'))),
     h('div', { class: 'mesa' }, h('div', { class: 'centro' }, escenario), panel),
-    h('div', { class: 'tiempo' }, h('div', { class: 'fila' }, bPlay, reloj, h('span', { class: 'suave', style: 'font-size:13px' }, 'Arrastra los bordes para recortar el video o decidir cuándo aparece cada texto.')), regla, lineas));
+    h('div', { class: 'tiempo' }, h('div', { class: 'fila' }, bPlay, bSonido, reloj, h('span', { class: 'suave', style: 'font-size:13px' }, 'Arrastra los bordes para recortar el video o decidir cuándo aparece cada texto.')), regla, lineas));
   function todo() { dibujar(); pintarPanel(); pintarPistas(); aguja(); botones(); }
 
   function teclas(e) {
@@ -283,7 +298,7 @@ function abrirEditor(reel) {
   const volver = vista === 'editor' ? 'crear' : vista;
   editor = {
     raiz, volver,
-    cerrar() { clearTimeout(teclas.t); anotar(); pausar(); medidor.disconnect(); document.removeEventListener('keydown', teclas); vid.removeAttribute('src'); vid.load(); },
+    cerrar() { clearTimeout(teclas.t); anotar(); pausar(); medidor.disconnect(); document.removeEventListener('keydown', teclas); vid.removeAttribute('src'); vid.load(); son?.removeAttribute('src'); },
   };
   if (d.inicio) vid.currentTime = d.inicio;
   vista = 'editor'; pintar(); medidor.observe(escenario.parentNode); todo(); raiz.focus();
