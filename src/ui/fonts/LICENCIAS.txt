@@ -1,0 +1,3 @@
+Todas las fuentes de esta carpeta vienen de Google Fonts y se distribuyen bajo
+la SIL Open Font License 1.1 (https://openfontlicense.org).
+Cada familia conserva los derechos de sus autores: https://fonts.google.com

@@ -1,0 +1,35 @@
+name: App para Mac
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-latest }
+          - { arch: x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - run: npm test
+      - name: Recorrido dentro de la app
+        run: npx electron . --datos="$RUNNER_TEMP/datos" --prueba=test/recorrido.js
+      - run: npx electron-builder --mac --${{ matrix.arch }} --publish never
+      - name: Comprobar la app empaquetada
+        run: |
+          APP=$(find dist -name "Estudio Reels.app" -maxdepth 2)
+          codesign --verify --deep --strict "$APP"
+          "$APP/Contents/Resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg" -version | head -1
+          "$APP/Contents/MacOS/Estudio Reels" & PID=$!
+          sleep 12; kill -0 $PID; kill $PID
+      - uses: actions/upload-artifact@v4
+        with: { name: "mac-${{ matrix.arch }}", path: dist/*.dmg }

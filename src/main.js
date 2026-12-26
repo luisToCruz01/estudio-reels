@@ -1,0 +1,155 @@
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Menu } = require('electron');
+const path = require('node:path'), fs = require('node:fs/promises'), { randomUUID } = require('node:crypto'), { pathToFileURL } = require('node:url');
+const video = require('./lib/video'), buffer = require('./lib/buffer'), ia = require('./lib/ia');
+
+// Solo para pruebas en desarrollo: --datos=carpeta --prueba=archivo.js
+const opcion = (n) => (app.isPackaged ? '' : app.commandLine.getSwitchValue(n));
+if (opcion('datos')) app.setPath('userData', path.resolve(opcion('datos')));
+const dir = (...p) => path.join(app.getPath('userData'), 'estudio', ...p);
+const ENLACES = {
+  buffer: 'https://buffer.com/signup', bufferCanales: 'https://publish.buffer.com/channels',
+  bufferClave: 'https://publish.buffer.com/settings/api', gemini: 'https://aistudio.google.com/apikey',
+};
+let ventana;
+
+const idSeguro = (id) => { if (!/^[\w-]{1,64}$/.test(id)) throw new Error('Identificador inválido'); return id; };
+
+async function escribir(archivo, contenido) {
+  await fs.writeFile(archivo + '.tmp', contenido);
+  await fs.rename(archivo + '.tmp', archivo);
+}
+async function leerJSON(archivo) {
+  try { return JSON.parse(await fs.readFile(archivo, 'utf8')); } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    await fs.copyFile(archivo, archivo + '.danado-' + Date.now()).catch(() => {});
+    return archivo.endsWith('.anterior') ? null : leerJSON(archivo + '.anterior');
+  }
+}
+// Las claves se guardan cifradas con el llavero del sistema y nunca vuelven a la pantalla.
+async function claves() {
+  const c = (await leerJSON(dir('claves.json'))) || {};
+  return Object.fromEntries(Object.entries(c).map(([k, v]) => {
+    try { return [k, safeStorage.decryptString(Buffer.from(v, 'base64'))]; } catch { return [k, null]; }
+  }));
+}
+async function clienteBuffer() {
+  const c = (await claves()).buffer;
+  if (!c) throw new Error('Falta conectar Buffer en la sección Cuentas.');
+  return buffer.crear(c);
+}
+
+let cola = Promise.resolve();
+const acciones = {
+  async leer() {
+    const c = await claves();
+    return { datos: await leerJSON(dir('datos.json')), base: pathToFileURL(dir()).href, claves: { buffer: !!c.buffer, gemini: !!c.gemini }, version: app.getVersion() };
+  },
+  guardar(datos) {
+    cola = cola.catch(() => {}).then(async () => {
+      await fs.copyFile(dir('datos.json'), dir('datos.json.anterior')).catch(() => {});
+      await escribir(dir('datos.json'), JSON.stringify(datos));
+    });
+    return cola;
+  },
+  async elegirVideos() {
+    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tus videos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'avi', 'webm', 'mkv'] }] });
+    return r.canceled ? [] : r.filePaths;
+  },
+  async importar(origen) {
+    const id = randomUUID();
+    try {
+      const i = await video.importar(origen, dir('videos', id + '.mp4'), dir('videos', id + '.jpg'), (p) => ventana?.webContents.send('avance', { origen, p }));
+      return { id, nombre: path.parse(origen).name, dur: i.dur, audio: i.audio };
+    } catch (e) { await acciones.borrarVideo(id); throw e; }
+  },
+  async borrarVideo(id) {
+    for (const x of ['.mp4', '.jpg']) await fs.rm(dir('videos', idSeguro(id) + x), { force: true });
+  },
+  async crearVideo({ id, videoId, capas, sonido, dur, audio }) {
+    idSeguro(id);
+    const pngs = [];
+    try {
+      for (const [i, c] of capas.entries()) {
+        const png = dir('salidas', `${id}-${i}.png`);
+        await fs.writeFile(png, Buffer.from(c.png));
+        pngs.push({ desde: c.desde, png });
+      }
+      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, audio });
+    } finally { for (const p of pngs) await fs.rm(p.png, { force: true }); }
+  },
+  async exportar({ id, nombre, caption }) {
+    const carpeta = path.join(app.getPath('videos'), 'Estudio Reels');
+    await fs.mkdir(carpeta, { recursive: true });
+    const limpio = nombre.normalize('NFC').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60) || 'reel';
+    const destino = path.join(carpeta, `${limpio} ${idSeguro(id).slice(0, 4)}.mp4`);
+    await fs.copyFile(dir('salidas', id + '.mp4'), destino);
+    clipboard.writeText(caption);
+    shell.showItemInFolder(destino);
+    return destino;
+  },
+  async guardarClave(nombre, valor) {
+    if (!['buffer', 'gemini'].includes(nombre)) throw new Error('Clave desconocida');
+    const c = (await leerJSON(dir('claves.json'))) || {};
+    if (valor) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('El llavero de la computadora no está disponible y no puedo guardar la clave de forma segura.');
+      c[nombre] = safeStorage.encryptString(valor.trim()).toString('base64');
+    } else delete c[nombre];
+    await escribir(dir('claves.json'), JSON.stringify(c));
+  },
+  async canales() { return (await clienteBuffer()).canales(); },
+  async buscarCancion(canalId, texto) { return (await clienteBuffer()).buscarCancion(canalId, texto); },
+  async enviar({ id, ...o }) {
+    const b = await clienteBuffer();
+    const assetId = await b.subir(dir('salidas', idSeguro(id) + '.mp4'), o.canal.organizacion);
+    return b.programar({ ...o, assetId });
+  },
+  async cancelar(id) { return (await clienteBuffer()).cancelar(id); },
+  async publicaciones(canal) { return (await clienteBuffer()).publicaciones(canal); },
+  async sugerir(datos) {
+    const c = (await claves()).gemini;
+    if (!c) throw new Error('Falta la clave de Gemini en la sección Cuentas.');
+    const r = await ia.sugerir(c, datos);
+    if (r.error) throw new Error(r.error);
+    return r.ideas;
+  },
+  async agregarFuente() {
+    const r = await dialog.showOpenDialog(ventana, { title: 'Elige una fuente', properties: ['openFile'], filters: [{ name: 'Fuentes', extensions: ['ttf', 'otf', 'woff', 'woff2'] }] });
+    if (r.canceled) return null;
+    const ext = path.extname(r.filePaths[0]).toLowerCase(), id = 'propia-' + randomUUID().slice(0, 8);
+    await fs.copyFile(r.filePaths[0], dir('fuentes', id + ext));
+    return { id, nombre: path.parse(r.filePaths[0]).name.slice(0, 40), grupo: 'propias', espacio: 0, archivo: id + ext };
+  },
+  async abrir(cual) { if (Object.hasOwn(ENLACES, cual)) await shell.openExternal(ENLACES[cual]); },
+  async copiar(t) { clipboard.writeText(String(t)); },
+};
+for (const [canal, f] of Object.entries(acciones)) {
+  ipcMain.handle(canal, async (_, ...a) => {
+    try { return { valor: await f(...a) }; } catch (e) { return { error: e.message, dudoso: !!e.dudoso }; }
+  });
+}
+
+function abrirVentana() {
+  ventana = new BrowserWindow({
+    width: 1320, height: 860, minWidth: 980, minHeight: 640, backgroundColor: '#f4f2ee', show: !opcion('prueba'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  ventana.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  ventana.webContents.on('will-navigate', (e) => e.preventDefault());
+  ventana.on('closed', () => { ventana = null; });
+  return ventana.loadFile(path.join(__dirname, 'ui', 'index.html'));
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (ventana) { ventana.restore(); ventana.focus(); } });
+  app.whenReady().then(async () => {
+    for (const c of ['videos', 'salidas', 'fuentes']) await fs.mkdir(dir(c), { recursive: true });
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
+    await abrirVentana();
+    app.on('activate', () => { if (!ventana) abrirVentana(); });
+    if (opcion('prueba')) require(path.resolve(opcion('prueba')))({ app, ventana, acciones });
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('will-quit', video.detener);
+}
