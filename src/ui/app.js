@@ -68,43 +68,57 @@ async function cargarFuente(f) {
 }
 
 // ---------- vista previa de un reel ----------
-function gruposDe(reel) {
-  const v = por('videos', reel.videoId), t = por('textos', reel.textoId);
-  return v && t ? Texto.acomodar(lienzo, t, fuenteDe(reel.fuente), v.zonas) : null;
+// cajas que se dibujan: las editadas a mano o, si no, el acomodo automático. null si no cabe
+function cajasDe(reel) {
+  if (reel.diseno) return reel.diseno.cajas;
+  const v = por('videos', reel.videoId), t = por('textos', reel.textoId), f = fuenteDe(reel.fuente);
+  const g = v && t ? Texto.acomodar(lienzo, t, f, v.zonas) : null;
+  return g && Texto.deGrupos(g, f, fondoDe(reel.fondo));
 }
+// tramo del video que se usa
+function tramoDe(reel) {
+  const total = por('videos', reel.videoId)?.dur || 0;
+  const a = reel.diseno?.inicio || 0, b = Math.min(total, reel.diseno?.fin ?? total);
+  return { a, b, dur: b - a };
+}
+// el texto que lleva el reel, con los cambios hechos en el editor
+const textoDe = (reel) => (reel.diseno ? { cajas: reel.diseno.cajas.filter((c) => c.t.trim()) } : por('textos', reel.textoId));
+
 function escena(reel, { video = true } = {}) {
   const c = h('canvas', { width: 540, height: 960 });
   const ctx = c.getContext('2d'); ctx.scale(0.5, 0.5);
-  const grupos = gruposDe(reel);
-  const dib = (t) => { ctx.clearRect(0, 0, 1080, 1920); if (grupos) Texto.dibujar(ctx, grupos, fuenteDe(reel.fuente), fondoDe(reel.fondo), { t }); };
-  dib(Infinity);
+  const cajas = cajasDe(reel), tramo = tramoDe(reel);
+  const dib = (t) => { ctx.clearRect(0, 0, 1080, 1920); if (cajas) Texto.dibujarCajas(ctx, cajas, t); };
+  dib();
   const caja = h('div', { class: 'escena' }, h('img', { src: urlVideo(reel.videoId, 'jpg'), alt: '', loading: 'lazy' }), c);
-  if (!grupos) caja.append(h('span', { class: 'marca' }, 'El texto no cabe'));
+  if (!cajas) caja.append(h('span', { class: 'marca' }, 'El texto no cabe'));
   if (video) {
     let v = null, r = 0;
-    const paso = () => { if (!v) return; dib(v.currentTime); r = requestAnimationFrame(paso); };
+    const paso = () => { if (!v) return; if (v.currentTime >= tramo.b) v.currentTime = tramo.a; dib(v.currentTime); r = requestAnimationFrame(paso); };
     caja.onmouseenter = () => {
       v = h('video', { src: urlVideo(reel.videoId, 'mp4'), muted: true, loop: true, autoplay: true });
-      c.before(v); paso();
+      v.currentTime = tramo.a; c.before(v); paso();
     };
-    caja.onmouseleave = () => { cancelAnimationFrame(r); v?.remove(); v = null; dib(Infinity); };
+    caja.onmouseleave = () => { cancelAnimationFrame(r); v?.remove(); v = null; dib(); };
   }
   return caja;
 }
 async function fabricar(reel) {
-  const v = por('videos', reel.videoId), grupos = gruposDe(reel);
+  const v = por('videos', reel.videoId), cajas = cajasDe(reel), tramo = tramoDe(reel);
   if (!v) throw new Error('El video de fondo ya no está.');
-  if (!grupos) throw new Error('El texto no cabe en las zonas de este video. Cambia la fuente o amplía la zona.');
+  if (!cajas) throw new Error('El texto no cabe en las zonas de este video. Edita el reel, cambia la fuente o amplía la zona.');
   const capas = [];
-  for (const desde of [...new Set(grupos.flatMap((g) => g.bloques.map((b) => b.desde)))]) {
+  for (const k of Texto.enCapas(cajas)) {
+    const hasta = k.hasta === null ? null : k.hasta - tramo.a;
+    if (k.desde >= tramo.b || (hasta !== null && hasta <= 0)) continue;
     const c = new OffscreenCanvas(1080, 1920);
-    Texto.dibujar(c.getContext('2d'), grupos, fuenteDe(reel.fuente), fondoDe(reel.fondo), { soloDesde: desde });
-    capas.push({ desde, png: new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()) });
+    Texto.dibujarCajas(c.getContext('2d'), k.cajas);
+    capas.push({ desde: Math.max(0, k.desde - tramo.a), hasta, png: new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()) });
   }
   const musica = D.audioPropio && { id: D.audioPropio.id, desde: desdeDe(reel) };
-  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, sonido: D.sonido, dur: v.dur, audio: v.audio, musica });
+  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, sonido: D.sonido, dur: tramo.dur, inicio: tramo.a, audio: v.audio, musica });
 }
-const captionDe = (r) => r.caption ?? Sorteo.armarCaption(por('captions', r.captionId), por('textos', r.textoId), D.hashtags);
+const captionDe = (r) => r.caption ?? Sorteo.armarCaption(por('captions', r.captionId), textoDe(r), D.hashtags);
 
 // ---------- audio propio ----------
 const minuto = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -119,7 +133,7 @@ async function subirAudio() {
 // Con un reel, cambia solo ese y lo muestra sonando. Sin reel, cambia el fragmento de todos.
 function elegirFragmento(reel) {
   const a = D.audioPropio, v = reel && por('videos', reel.videoId);
-  const largo = v ? v.dur : Math.max(5, ...D.videos.map((x) => x.dur));
+  const largo = v ? tramoDe(reel).dur : Math.max(5, ...D.videos.map((x) => x.dur));
   const tope = Math.max(0, a.dur - largo);
   let desde = Math.min(desdeDe(reel), tope), alto = 0;
   const son = h('audio', { src: `${base}/audios/${a.id}.m4a`, preload: 'auto' });
@@ -142,7 +156,7 @@ function elegirFragmento(reel) {
   };
   const oir = async () => {
     if (!son.paused) return parar();
-    son.currentTime = desde; if (vid) { vid.currentTime = 0; vid.play(); }
+    son.currentTime = desde; if (vid) { vid.currentTime = tramoDe(reel).a; vid.play(); }
     await son.play(); aguja.hidden = false; bOir.textContent = 'Parar'; paso();
   };
   const mover = (s) => { const sonaba = !son.paused; parar(); desde = Math.round(Math.min(tope, Math.max(0, s)) * 10) / 10; dibujar(); if (sonaba) seguro(oir)(); };
@@ -410,7 +424,10 @@ function editarCaption(r) {
 function vCrear() {
   const cuenta = (e) => D.reels.filter((r) => r.estado === e).length;
   const lista = D.reels.filter((r) => r.estado === filtro);
-  const sel = (r, k, ops) => h('select', { 'aria-label': k, value: r[k], onchange: seguro((e) => cambiar(() => { r[k] = e.target.value; })) }, ops.map((o) => h('option', { value: o.id, selected: o.id === r[k] }, o.nombre)));
+  const sel = (r, k, ops) => h('select', { 'aria-label': k, value: r[k], onchange: seguro((e) => cambiar(() => {
+    r[k] = e.target.value;
+    r.diseno?.cajas.forEach((c) => Object.assign(c, k === 'fuente' ? { fuente: r.fuente, espacio: fuenteDe(r.fuente).espacio || 0 } : Texto.estiloDe(fondoDe(r.fondo))));
+  })) }, ops.map((o) => h('option', { value: o.id, selected: o.id === r[k] }, o.nombre)));
   return [
     h('div', { class: 'cabeza' }, h('div', {}, h('h1', {}, 'Crear reels'), h('p', { class: 'suave' }, 'La app combina videos, textos y captions sin repetir la misma pareja. Pasa el cursor sobre un reel para verlo.')),
       h('div', { class: 'fila' }, h('label', { class: 'check' }, 'Cantidad', h('input', { type: 'number', min: 1, max: 100, value: cantidad, style: 'width:72px', oninput: (e) => { cantidad = Math.min(100, Math.max(1, Math.round(+e.target.value) || 1)); } })), boton('Crear', seguro(crearReels), 'p'))),
@@ -421,7 +438,8 @@ function vCrear() {
     !lista.length ? h('div', { class: 'vacio' }, filtro === 'propuesto' ? 'Elige una cantidad y pulsa Crear.' : 'Nada por aquí.') :
       h('div', { class: 'reels' }, lista.map((r) => h('div', { class: 'carta' }, escena(r), h('div', { class: 'cuerpo' },
         h('div', { class: 'fila', style: 'flex-wrap:nowrap' }, sel(r, 'fuente', fuentes()), sel(r, 'fondo', FONDOS)),
-        h('div', { class: 'fila' }, r.estado !== 'elegido' && boton('Elegir', seguro(() => { if (!gruposDe(r)) throw new Error('El texto no cabe con esta fuente.'); return cambiar(() => { r.estado = 'elegido'; }); }), 'm p'),
+        h('div', { class: 'fila' }, r.estado !== 'elegido' && boton('Elegir', seguro(() => { if (!cajasDe(r)) throw new Error('El texto no cabe. Pulsa Editar para acomodarlo a mano.'); return cambiar(() => { r.estado = 'elegido'; }); }), 'm p'),
+          boton('Editar', () => abrirEditor(r), 'm'),
           boton('Caption', () => editarCaption(r), 'm'),
           D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm'),
           r.estado !== 'descartado' && boton('Descartar', seguro(() => cambiar(() => { r.estado = 'descartado'; delete r.fecha; })), 'm quitar')))))),
@@ -484,7 +502,7 @@ function vCalendario() {
   const act = D.reels.filter((r) => ['elegido', 'cola', 'enviando', 'programado', 'revisar', 'error'].includes(r.estado)).sort((a, b) => (a.fecha || '9').localeCompare(b.fecha || '9'));
   const pub = D.reels.filter((r) => r.estado === 'publicado').sort((a, b) => b.fecha.localeCompare(a.fecha));
   const listos = act.filter((r) => r.estado === 'elegido');
-  const nombre = (r) => frase(por('textos', r.textoId)).replace(/\s+/g, ' ') || 'Reel';
+  const nombre = (r) => frase(textoDe(r)).replace(/\s+/g, ' ') || 'Reel';
   const campo = (k, tipo, extra) => h('input', { type: tipo, value: reparto[k], oninput: (e) => { reparto[k] = e.target.value; }, ...extra });
   const evento = (r) => h('div', { class: 'evento' }, escena(r), h('div', {}, h('div', { class: 'nombre' }, nombre(r).slice(0, 90)),
     h('div', { class: 'fila', style: 'margin-top:6px' }, r.estado === 'elegido' || r.estado === 'error'
@@ -495,7 +513,7 @@ function vCalendario() {
   h('div', { class: 'fila' },
     r.estado === 'elegido' && boton('Programar', () => programar([r]), 'm p', { disabled: ocupado || !r.fecha }),
     r.estado !== 'publicado' && por('videos', r.videoId) && boton('Guardar en mi Mac', () => trabajando(async () => { await fabricar(r); await pedir('exportar', { id: r.id, nombre: nombre(r), caption: captionDe(r) }); avisar('Video guardado y caption copiado.'); }), 'm', { disabled: ocupado }),
-    ['elegido', 'error'].includes(r.estado) && [boton('Caption', () => editarCaption(r), 'm'), D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm')],
+    ['elegido', 'error'].includes(r.estado) && [boton('Editar', () => abrirEditor(r), 'm'), boton('Caption', () => editarCaption(r), 'm'), D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm')],
     r.estado === 'programado' && boton('Cancelar', () => trabajando(async () => { if (!await confirmar('¿Quitar este reel de Buffer? No se publicará.', 'Quitar de Buffer')) return; await pedir('cancelar', r.bufferId); delete r.bufferId; r.estado = 'elegido'; await guardar(); }), 'm quitar', { disabled: ocupado }),
     r.estado === 'revisar' && [boton('Sí quedó en Buffer', seguro(() => cambiar(() => { r.estado = 'publicado'; delete r.error; })), 'm'), boton('No quedó, reintentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.error; })), 'm')],
     r.estado === 'error' && boton('Volver a intentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.bufferId; delete r.error; delete r.fecha; })), 'm'),
@@ -612,13 +630,14 @@ function vCuentas() {
 }
 
 // ---------- navegación ----------
-const VISTAS = { videos: ['Videos', vVideos], textos: ['Textos', vTextos], captions: ['Captions', vCaptions], estilos: ['Fuentes y fondos', vEstilos], crear: ['Crear reels', vCrear], calendario: ['Calendario', vCalendario], ideas: ['Ideas', vIdeas], cuentas: ['Cuentas', vCuentas] };
-function ir(v) { vista = v; pintar(); $('#vista').scrollTop = 0; }
+const VISTAS = { videos: ['Videos', vVideos], textos: ['Textos', vTextos], captions: ['Captions', vCaptions], estilos: ['Fuentes y fondos', vEstilos], crear: ['Crear reels', vCrear], calendario: ['Calendario', vCalendario], ideas: ['Ideas', vIdeas], cuentas: ['Cuentas', vCuentas], editor: ['Editor', () => [editor.raiz]] };
+function ir(v) { if (vista === 'editor' && v !== 'editor') cerrarEditor(); vista = v; pintar(); $('#vista').scrollTop = 0; }
 function pintar() {
   const n = { videos: D.videos.length, textos: D.textos.length, captions: D.captions.length, crear: D.reels.filter((r) => r.estado === 'propuesto').length, calendario: D.reels.filter((r) => ['elegido', 'cola', 'programado', 'revisar', 'error'].includes(r.estado)).length };
-  $('#menu').replaceChildren(h('strong', {}, 'Estudio Reels'), ...Object.entries(VISTAS).flatMap(([k, [t]]) => [k === 'crear' || k === 'ideas' ? h('hr') : null,
-    h('button', { type: 'button', 'aria-current': k === vista ? 'page' : null, onclick: () => ir(k) }, t, n[k] ? h('span', {}, String(n[k])) : null)]).filter(Boolean));
+  $('#menu').replaceChildren(h('strong', {}, 'Estudio Reels'), ...Object.entries(VISTAS).filter(([k]) => k !== 'editor').flatMap(([k, [t]]) => [k === 'crear' || k === 'ideas' ? h('hr') : null,
+    h('button', { type: 'button', 'aria-current': k === (vista === 'editor' ? editor.volver : vista) ? 'page' : null, onclick: () => ir(k) }, t, n[k] ? h('span', {}, String(n[k])) : null)]).filter(Boolean));
   const y = $('#vista').scrollTop;
+  $('#vista').classList.toggle('en-editor', vista === 'editor');
   $('#vista').replaceChildren(...[VISTAS[vista][1](), h('datalist', { id: 'temas' }, temas().map((t) => h('option', { value: t })))].flat(4).filter((x) => x instanceof Node));
   $('#vista').scrollTop = y;
 }
@@ -634,7 +653,7 @@ puente.alAvanzar(({ origen, p }) => {
   await Promise.all(fuentes().map((f) => cargarFuente(f).catch(() => avisar(`No se pudo cargar la fuente ${f.nombre}.`, true))));
   pintar();
   window.listo = true;
-  const revisar = () => { if (!ocupado && D.canal && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
+  const revisar = () => { if (!ocupado && vista !== 'editor' && D.canal && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
   if (D.canal && claves.buffer) revisar();
   setInterval(revisar, 30 * 6e4);
 })().catch((e) => avisar(e.message, true));

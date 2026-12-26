@@ -76,16 +76,16 @@ const acciones = {
       return { id, nombre: path.parse(origen).name, dur: i.dur, desde: 0 };
     } catch (e) { for (const x of ['.m4a', '.png']) await fs.rm(dir('audios', id + x), { force: true }); throw e; }
   },
-  async crearVideo({ id, videoId, capas, sonido, dur, audio, musica }) {
+  async crearVideo({ id, videoId, capas, sonido, dur, inicio, audio, musica }) {
     idSeguro(id);
     const pngs = [];
     try {
       for (const [i, c] of capas.entries()) {
         const png = dir('salidas', `${id}-${i}.png`);
         await fs.writeFile(png, Buffer.from(c.png));
-        pngs.push({ desde: c.desde, png });
+        pngs.push({ desde: c.desde, hasta: c.hasta, png });
       }
-      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, audio,
+      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, inicio, audio,
         musica: musica && { archivo: dir('audios', idSeguro(musica.id) + '.m4a'), desde: musica.desde } });
     } finally { for (const p of pngs) await fs.rm(p.png, { force: true }); }
   },

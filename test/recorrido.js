@@ -21,6 +21,14 @@ module.exports = async ({ app, ventana, acciones }) => {
     const ids = await js(`(async () => { cantidad = 5; await crearReels(); for (const r of D.reels) await fabricar(r); return D.reels.map((r) => r.id); })()`);
     assert.equal(ids.length, 2);
     for (const id of ids) { const i = await info(path.join(tmp, 'estudio', 'salidas', id + '.mp4')); assert.ok(i.video && i.audio && !i.hdr && Math.abs(i.dur - 2) < 0.2, JSON.stringify(i)); }
+    // editor: abre, guarda un diseño a mano y el video sale recortado
+    await js(`abrirEditor(D.reels[0]); !!document.querySelector('.editor-reel .marco')`);
+    await js(`document.querySelector('.fila-texto').click()`);
+    assert.equal(await js(`/null|undefined|NaN/.test(document.querySelector('.props').innerText)`), false, 'texto basura en el panel');
+    await js(`ir('crear')`);
+    assert.equal(await js('D.reels[0].diseno === undefined'), true, 'abrir el editor no debe cambiar el reel');
+    await js(`(async () => { const r = D.reels[0]; r.diseno = { inicio: 0.5, fin: 1.5, cajas: cajasDe(r).map((c, i) => ({ ...c, rot: 20, alinea: 'left', desde: i, hasta: i + 0.8 })) }; await fabricar(r); delete r.diseno; })()`);
+    assert.ok(Math.abs((await info(path.join(tmp, 'estudio', 'salidas', ids[0] + '.mp4'))).dur - 1) < 0.15, 'recorte');
     // audio propio: 10 s de silencio, luego un tono; el fragmento desde 12 s debe sonar y desde 0 no
     const cancion = path.join(tmp, 'cancion.mp3');
     execFileSync(ff, ['-y', '-v', 'error', '-f', 'lavfi', '-i', "aevalsrc='if(gte(t,10),0.5*sin(2*PI*440*t),0)':d=20:s=44100", cancion]);

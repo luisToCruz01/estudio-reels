@@ -29,8 +29,9 @@ Tus claves quedan cifradas en tu computadora.
 2. **Textos y Captions:** ponles un tema. La app solo combina los del mismo tema.
 3. **Fuentes y fondos:** marca tus favoritos con la estrella.
 4. **Crear reels:** elige cuántos quieres y quédate con los que te gusten.
-5. **Calendario:** pon fecha y hora, y pulsa Programar.
-6. **Ideas:** pide sugerencias y dile qué te gustó y qué no.
+5. **Editar:** en cada reel puedes mover, girar y agrandar los textos, cambiarles la letra y los colores, decidir cuándo aparecen y recortar el video.
+6. **Calendario:** pon fecha y hora, y pulsa Programar.
+7. **Ideas:** pide sugerencias y dile qué te gustó y qué no.
 
 ## Desarrollo
 

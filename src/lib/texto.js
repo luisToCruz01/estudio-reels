@@ -36,7 +36,7 @@
       if (!lineas || !lineas.length) return null;
       const anchos = lineas.map((l) => ctx.measureText(l).width + padX * 2);
       const h = lineas.length * alto + padY * 2;
-      bloques.push({ y, h, lineas, anchos, desde: c.desde || 0 });
+      bloques.push({ y, h, t: c.t, aparte: !!c.aparte, ancho, desde: c.desde || 0 });
       w = Math.max(w, ...anchos);
       y += h + hueco;
     }
@@ -77,62 +77,121 @@
     return grupos.length ? grupos : null;
   }
 
+  // Colores de un fondo del catálogo en el formato de una caja editable.
+  function estiloDe(fondo) {
+    const m = /^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/.exec(fondo.caja || '');
+    const hex = m ? '#' + m.slice(1, 4).map((n) => (+n).toString(16).padStart(2, '0')).join('') : fondo.caja;
+    return { color: fondo.texto, caja: hex || null, cajaOp: m ? +m[4] : 1, sombra: !!fondo.sombra, contorno: fondo.contorno || null };
+  }
+  const BASE = { alinea: 'center', rot: 0, op: 1, radio: 0.2, inter: 1.12, grosor: 0.14, mayus: false, desde: 0, hasta: null };
+
+  /** Convierte el acomodo automático en cajas sueltas: x, y es el centro de cada una. */
+  function deGrupos(grupos, fuente, fondo) {
+    return grupos.flatMap((g) => g.bloques.map((b) => ({
+      ...BASE, ...estiloDe(fondo), t: b.t, aparte: b.aparte, x: g.cx, y: g.y + b.y + b.h / 2, tam: g.tam, ancho: b.ancho,
+      fuente: fuente.id, espacio: fuente.espacio || 0, desde: b.desde,
+    })));
+  }
+
+  // Igual que partir, pero si una palabra no cabe la corta en letras.
+  function partirSiempre(ctx, t, max) {
+    return t.split('\n').flatMap((p) => {
+      if (!p.trim()) return [''];
+      const l = partir(ctx, p, max);
+      if (l) return l;
+      const lineas = ['']; let n = 0;
+      for (const letra of new Intl.Segmenter('es').segment(p.trim())) {
+        if (lineas[n] && ctx.measureText(lineas[n] + letra.segment).width > max) lineas[++n] = '';
+        lineas[n] += letra.segment;
+      }
+      return lineas;
+    });
+  }
+
+  function medirCaja(ctx, c) {
+    poner(ctx, { id: c.fuente, espacio: c.espacio }, c.tam);
+    const padX = c.tam * 0.34, padY = c.tam * 0.2, alto = c.tam * c.inter;
+    const lineas = partirSiempre(ctx, c.mayus ? c.t.toLocaleUpperCase('es') : c.t, Math.max(c.tam * 0.5, c.ancho - padX * 2));
+    const anchos = lineas.map((l) => (l ? ctx.measureText(l).width + padX * 2 : 0));
+    // una línea vacía en medio no debe partir la caja
+    anchos.forEach((a, i) => { if (!a) anchos[i] = Math.max(anchos[i - 1] || 0, padX * 4); });
+    return { lineas, anchos, padX, padY, alto, w: Math.max(...anchos), h: lineas.length * alto + padY * 2 };
+  }
+
+  const lado = (alinea, w, an) => (alinea === 'left' ? -w / 2 : alinea === 'right' ? w / 2 - an : -an / 2);
+
   // Silueta de las líneas pegadas, con esquinas redondas hacia afuera y hacia adentro.
-  function silueta(ctx, cx, y, anchos, alto, padY, radio) {
-    const w = anchos.slice();
+  function silueta(ctx, m, alinea, radio) {
+    const w = m.anchos.slice(), y = -m.h / 2, junta = alinea === 'center' ? 4 : 2;
     for (let pasada = 0; pasada < w.length; pasada++)
       for (let i = 1; i < w.length; i++)
-        if (w[i] !== w[i - 1] && Math.abs(w[i] - w[i - 1]) < radio * 4) w[i] = w[i - 1] = Math.max(w[i], w[i - 1]);
+        if (w[i] !== w[i - 1] && Math.abs(w[i] - w[i - 1]) < Math.max(radio * junta, 2)) w[i] = w[i - 1] = Math.max(w[i], w[i - 1]);
     const tramos = [];
     w.forEach((an, i) => {
-      const a = y + (i ? padY + i * alto : 0), b = y + (i === w.length - 1 ? padY * 2 : padY) + (i + 1) * alto;
+      const a = y + (i ? m.padY + i * m.alto : 0), b = y + (i === w.length - 1 ? m.padY * 2 : m.padY) + (i + 1) * m.alto;
       const u = tramos[tramos.length - 1];
       if (u && u.an === an) u.b = b; else tramos.push({ an, a, b });
     });
-    // la caja más ancha manda en el borde entre dos líneas
+    // la línea más ancha manda en el borde entre dos
     for (let i = 1; i < tramos.length; i++) {
-      const corte = tramos[i].an > tramos[i - 1].an ? tramos[i].a - padY : tramos[i].a + padY;
+      const corte = tramos[i].an > tramos[i - 1].an ? tramos[i].a - m.padY : tramos[i].a + m.padY;
       tramos[i].a = tramos[i - 1].b = corte;
     }
-    const p = [];
-    for (const t of tramos) p.push([cx + t.an / 2, t.a], [cx + t.an / 2, t.b]);
-    for (const t of tramos.slice().reverse()) p.push([cx - t.an / 2, t.b], [cx - t.an / 2, t.a]);
+    const izq = (t) => lado(alinea, m.w, t.an), p = [];
+    for (const t of tramos) p.push([izq(t) + t.an, t.a], [izq(t) + t.an, t.b]);
+    for (const t of tramos.slice().reverse()) p.push([izq(t), t.b], [izq(t), t.a]);
+    const inicio = izq(tramos[0]) + tramos[0].an / 2;
     ctx.beginPath();
-    ctx.moveTo(cx, tramos[0].a);
+    ctx.moveTo(inicio, tramos[0].a);
     for (let i = 0; i < p.length; i++) {
       const s = p[(i + 1) % p.length], q = p[i];
-      ctx.arcTo(q[0], q[1], i === p.length - 1 ? cx : s[0], s[1], radio);
+      ctx.arcTo(q[0], q[1], i === p.length - 1 ? inicio : s[0], s[1], radio);
     }
     ctx.closePath();
   }
 
-  /** Dibuja lo visible en el segundo `t`. Con soloDesde dibuja solo esa capa. */
-  function dibujar(ctx, grupos, fuente, fondo, { t = Infinity, soloDesde = null } = {}) {
-    for (const g of grupos) {
-      for (const b of g.bloques) {
-        if (soloDesde !== null ? b.desde !== soloDesde : b.desde > t) continue;
-        ctx.save();
-        poner(ctx, fuente, g.tam);
-        const y = g.y + b.y;
-        if (fondo.caja) {
-          silueta(ctx, g.cx, y, b.anchos, g.alto, g.padY, g.tam * 0.2);
-          ctx.fillStyle = fondo.caja; ctx.fill();
-        }
-        ctx.fillStyle = fondo.texto;
-        if (fondo.sombra) { ctx.shadowColor = 'rgba(0,0,0,.9)'; ctx.shadowBlur = g.tam * 0.3; ctx.shadowOffsetY = g.tam * 0.05; }
-        b.lineas.forEach((l, i) => {
-          const m = ctx.measureText('Hxg');
-          const asc = m.fontBoundingBoxAscent, desc = m.fontBoundingBoxDescent;
-          const base = y + g.padY + i * g.alto + (g.alto + asc - desc) / 2;
-          if (fondo.contorno) { ctx.strokeStyle = fondo.contorno; ctx.lineWidth = g.tam * 0.14; ctx.lineJoin = 'round'; ctx.strokeText(l, g.cx, base); }
-          ctx.fillText(l, g.cx, base);
-          if (fondo.sombra) ctx.fillText(l, g.cx, base);
-        });
-        ctx.restore();
-      }
+  const visible = (c, t) => c.desde <= t && (c.hasta === null || t < c.hasta);
+
+  function dibujarCaja(ctx, c) {
+    if (!c.t.trim()) return;
+    const m = medirCaja(ctx, c);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate((c.rot * Math.PI) / 180);
+    if (c.caja) {
+      silueta(ctx, m, c.alinea, Math.min(c.radio * c.tam, m.alto / 2));
+      ctx.globalAlpha = c.op * c.cajaOp; ctx.fillStyle = c.caja; ctx.fill();
     }
+    ctx.globalAlpha = c.op;
+    ctx.fillStyle = c.color;
+    const f = ctx.measureText('Hxg'), asc = f.fontBoundingBoxAscent, desc = f.fontBoundingBoxDescent;
+    if (c.sombra) { ctx.shadowColor = 'rgba(0,0,0,.9)'; ctx.shadowBlur = c.tam * 0.3; ctx.shadowOffsetY = c.tam * 0.05; }
+    m.lineas.forEach((l, i) => {
+      const base = -m.h / 2 + m.padY + i * m.alto + (m.alto + asc - desc) / 2;
+      const x = lado(c.alinea, m.w, m.anchos[i]) + m.anchos[i] / 2;
+      if (c.contorno) { ctx.strokeStyle = c.contorno; ctx.lineWidth = c.tam * c.grosor; ctx.lineJoin = 'round'; ctx.strokeText(l, x, base); }
+      ctx.fillText(l, x, base);
+      if (c.sombra) ctx.fillText(l, x, base);
+    });
+    ctx.restore();
   }
 
-  const api = { AN, AL, acomodar, dibujar, cruza };
+  /** Dibuja las cajas visibles en el segundo t (o todas, sin t). */
+  function dibujarCajas(ctx, cajas, t) {
+    for (const c of cajas) if (t === undefined || visible(c, t)) dibujarCaja(ctx, c);
+  }
+  const dibujar = (ctx, grupos, fuente, fondo) => dibujarCajas(ctx, deGrupos(grupos, fuente, fondo));
+
+  /** Agrupa cajas seguidas con el mismo horario: cada grupo será una imagen sobre el video. */
+  function enCapas(cajas) {
+    const capas = [];
+    for (const c of cajas.filter((x) => x.t.trim())) {
+      const u = capas[capas.length - 1];
+      if (u && u.desde === c.desde && u.hasta === c.hasta) u.cajas.push(c); else capas.push({ desde: c.desde, hasta: c.hasta, cajas: [c] });
+    }
+    return capas;
+  }
+
+  const api = { AN, AL, BASE, acomodar, dibujar, deGrupos, dibujarCajas, medirCaja, estiloDe, enCapas, visible, cruza };
   if (typeof module !== 'undefined') module.exports = api; else raiz.Texto = api;
 })(this);

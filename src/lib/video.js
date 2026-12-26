@@ -59,15 +59,16 @@ async function importarAudio(origen, destino, onda) {
 }
 
 // capas: [{ desde, png }] ya dibujadas a 1080x1920. musica: { archivo, desde } opcional
-async function crear({ base, capas, salida, sonido, dur, audio, musica }) {
-  const args = ['-i', base];
+async function crear({ base, capas, salida, sonido, dur, inicio = 0, audio, musica }) {
+  const args = ['-ss', String(Math.max(0, Number(inicio) || 0)), '-i', base];
   for (const c of capas) args.push('-i', c.png);
   const usaAudio = sonido && audio;
   if (musica) args.push('-ss', String(Math.max(0, Number(musica.desde) || 0)), '-i', musica.archivo);
   else if (!usaAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   let f = '', previo = '0:v';
   capas.forEach((c, i) => {
-    f += `[${previo}][${i + 1}:v]overlay=0:0:enable='gte(t,${Number(c.desde) || 0})'[v${i}];`;
+    const a = Number(c.desde) || 0, b = c.hasta === null || c.hasta === undefined ? 1e6 : Number(c.hasta);
+    f += `[${previo}][${i + 1}:v]overlay=0:0:enable='gte(t,${a})*lt(t,${b})'[v${i}];`;
     previo = `v${i}`;
   });
   f += `[${previo}]format=yuv420p[v]`;
