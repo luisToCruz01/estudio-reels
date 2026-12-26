@@ -4,11 +4,15 @@ const canal = { id: 'c1', type: 'business', organizacion: 'o1' };
 const cancion = { id: '99', title: 'Mi canción', duration: 180000, type: 'music', displayArtist: 'Artista' };
 const resp = (d, status = 200) => ({ status, ok: status < 400, json: async () => d, text: async () => JSON.stringify(d) });
 
-test('arma un reel automático con la canción y el video en silencio', () => {
-  const e = crear('k').entrada({ canal, assetId: 'a1', caption: 'hola', fecha: '2099-01-01T00:00:00.000Z', cancion, sonido: false });
+test('arma un reel automático con la canción de Instagram', () => {
+  const e = crear('k').entrada({ canal, assetId: 'a1', caption: 'hola', fecha: '2099-01-01T00:00:00.000Z', cancion });
   assert.equal(e.schedulingType, 'automatic'); assert.equal(e.mode, 'customScheduled');
-  assert.equal(e.metadata.instagram.audio.audioId, '99'); assert.equal(e.metadata.instagram.audio.videoVolume, 0);
+  assert.equal(e.metadata.instagram.audio.audioId, '99'); assert.equal(e.metadata.instagram.audio.audioVolume, 100);
   assert.deepEqual(e.assets, [{ video: { id: 'a1' } }]);
+});
+test('con audio propio, la canción de Instagram no se oye pero queda enlazada', () => {
+  const a = crear('k').entrada({ canal, assetId: 'a1', cancion, audioPropio: true }).metadata.instagram.audio;
+  assert.equal(a.audioId, '99'); assert.equal(a.audioVolume, 1); assert.equal(a.videoVolume, 100);
 });
 test('un perfil personal se programa como aviso y sin canción', () => {
   const e = crear('k').entrada({ canal: { ...canal, type: 'profile' }, assetId: 'a', cancion });

@@ -18,7 +18,7 @@ Todo se hace en la sección **Cuentas** de la app.
 
 1. **Buffer.** Crea una cuenta gratis y agrega tu Instagram profesional. Al conectarlo elige la opción de **Facebook**: es la que permite usar canciones de Instagram.
 2. **Clave de Buffer.** Créala con todos los permisos marcados y pégala en la app.
-3. **Tu canción.** Búscala por nombre y elige la que dice "Canción oficial".
+3. **Tu canción.** Búscala por nombre y elige la que dice "Canción oficial". Para decidir qué parte suena, sube también el archivo de la canción y elige el fragmento: se oye el tuyo y la de Instagram queda sin volumen, solo para el enlace.
 4. **Gemini.** Crea una clave gratis con tu cuenta de Google y pégala.
 
 Tus claves quedan cifradas en tu computadora.

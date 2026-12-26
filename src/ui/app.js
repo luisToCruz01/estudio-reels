@@ -3,7 +3,7 @@ const { FUENTES, FONDOS } = Estilos;
 const $ = (s) => document.querySelector(s);
 const VACIO = {
   videos: [], textos: [], captions: [], hashtags: '', reels: [], ideas: [], fuentesPropias: [],
-  favFuentes: ['LibreCaslonCondensed'], favFondos: ['blanco'], canal: null, cancion: null, sonido: false, perfil: '',
+  favFuentes: ['LibreCaslonCondensed'], favFondos: ['blanco'], canal: null, cancion: null, audioPropio: null, sonido: false, perfil: '',
 };
 let D = structuredClone(VACIO), base = '', claves = {}, vista = 'videos', filtro = 'propuesto', temaIdea = '', importando = [], ocupado = false;
 let verCanales = null, verCanciones = null, avisosCrear = [];
@@ -101,9 +101,62 @@ async function fabricar(reel) {
     Texto.dibujar(c.getContext('2d'), grupos, fuenteDe(reel.fuente), fondoDe(reel.fondo), { soloDesde: desde });
     capas.push({ desde, png: new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()) });
   }
-  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, sonido: D.sonido, dur: v.dur, audio: v.audio });
+  const musica = D.audioPropio && { id: D.audioPropio.id, desde: desdeDe(reel) };
+  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, sonido: D.sonido, dur: v.dur, audio: v.audio, musica });
 }
 const captionDe = (r) => r.caption ?? Sorteo.armarCaption(por('captions', r.captionId), por('textos', r.textoId), D.hashtags);
+
+// ---------- audio propio ----------
+const minuto = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// segundo de la canción donde empieza este reel: el suyo, o el general
+const desdeDe = (r) => (r?.audio && r.audio.id === D.audioPropio?.id ? r.audio.desde : D.audioPropio?.desde || 0);
+async function subirAudio() {
+  const a = await pedir('agregarAudio');
+  if (!a) return;
+  await cambiar(() => { D.audioPropio = a; });
+  elegirFragmento();
+}
+// Con un reel, cambia solo ese y lo muestra sonando. Sin reel, cambia el fragmento de todos.
+function elegirFragmento(reel) {
+  const a = D.audioPropio, v = reel && por('videos', reel.videoId);
+  const largo = v ? v.dur : Math.max(5, ...D.videos.map((x) => x.dur));
+  const tope = Math.max(0, a.dur - largo);
+  let desde = Math.min(desdeDe(reel), tope), alto = 0;
+  const son = h('audio', { src: `${base}/audios/${a.id}.m4a`, preload: 'auto' });
+  const vid = v && h('video', { src: urlVideo(v.id, 'mp4'), muted: true });
+  const caja = v && escena(reel, { video: false });
+  if (caja) caja.querySelector('img').replaceWith(vid);
+  const marca = h('i'), aguja = h('b'), hora = h('strong');
+  const onda = h('div', { class: 'onda', style: `background-image:url("${base}/audios/${a.id}.png")` }, marca, aguja);
+  const barra = h('input', { type: 'range', min: 0, max: tope, step: 0.1, value: desde, 'aria-label': 'Inicio del fragmento', oninput: () => mover(+barra.value) });
+  const dibujar = () => {
+    marca.style.left = (desde / a.dur) * 100 + '%'; marca.style.width = Math.min(100, (largo / a.dur) * 100) + '%';
+    hora.textContent = `Suena de ${minuto(desde)} a ${minuto(Math.min(a.dur, desde + largo))}`;
+    barra.value = desde;
+  };
+  const parar = () => { cancelAnimationFrame(alto); son.pause(); vid?.pause(); aguja.hidden = true; bOir.textContent = 'Escuchar'; };
+  const paso = () => {
+    aguja.style.left = (son.currentTime / a.dur) * 100 + '%';
+    if (son.currentTime >= desde + largo || son.ended) return parar();
+    alto = requestAnimationFrame(paso);
+  };
+  const oir = async () => {
+    if (!son.paused) return parar();
+    son.currentTime = desde; if (vid) { vid.currentTime = 0; vid.play(); }
+    await son.play(); aguja.hidden = false; bOir.textContent = 'Parar'; paso();
+  };
+  const mover = (s) => { const sonaba = !son.paused; parar(); desde = Math.round(Math.min(tope, Math.max(0, s)) * 10) / 10; dibujar(); if (sonaba) seguro(oir)(); };
+  const bOir = boton('Escuchar', seguro(oir), 'p');
+  onda.onclick = (e) => { const r = onda.getBoundingClientRect(); mover(((e.clientX - r.left) / r.width) * a.dur); };
+  const d = h('dialog', { onclose: () => { parar(); d.remove(); } }, h('div', { class: caja ? 'fragmento' : '' }, caja && h('div', {}, caja), h('div', { style: 'width:min(620px,70vw)' },
+    h('h1', {}, reel ? 'Audio de este reel' : 'Parte de la canción'), h('p', { class: 'suave' }, `${a.nombre}. Pulsa sobre la onda o mueve la barra para elegir dónde empieza.`),
+    onda, barra, h('div', { class: 'fila', style: 'margin:8px 0 14px' }, hora),
+    h('div', { class: 'fila' }, bOir, boton('Medio segundo antes', () => mover(desde - 0.5), 'm'), boton('Medio segundo después', () => mover(desde + 0.5), 'm')),
+    h('p', { class: 'suave', style: 'margin-top:16px' }, reel ? 'Solo cambia este reel.' : 'Se usa en todos los reels. En cada uno puedes elegir otra parte desde Crear reels.'),
+    h('div', { class: 'fila' }, boton('Guardar', seguro(async () => { d.close(); await cambiar(() => { if (reel) reel.audio = { id: a.id, desde }; else a.desde = desde; }); }), 'p'),
+      reel?.audio && boton('Usar la parte general', seguro(async () => { d.close(); await cambiar(() => { delete reel.audio; }); })), boton('Cancelar', () => d.close())))));
+  document.body.append(d); d.showModal(); aguja.hidden = true; dibujar();
+}
 
 // ---------- videos ----------
 const zonaLista = (v) => v.zonas.ok.length > 0;
@@ -370,6 +423,7 @@ function vCrear() {
         h('div', { class: 'fila', style: 'flex-wrap:nowrap' }, sel(r, 'fuente', fuentes()), sel(r, 'fondo', FONDOS)),
         h('div', { class: 'fila' }, r.estado !== 'elegido' && boton('Elegir', seguro(() => { if (!gruposDe(r)) throw new Error('El texto no cabe con esta fuente.'); return cambiar(() => { r.estado = 'elegido'; }); }), 'm p'),
           boton('Caption', () => editarCaption(r), 'm'),
+          D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm'),
           r.estado !== 'descartado' && boton('Descartar', seguro(() => cambiar(() => { r.estado = 'descartado'; delete r.fecha; })), 'm quitar')))))),
   ];
 }
@@ -402,7 +456,7 @@ async function moverCola() {
     r.estado = 'enviando'; delete r.error; await guardar(); pintar();
     try {
       await fabricar(r);
-      const post = await pedir('enviar', { id: r.id, canal: D.canal, caption: captionDe(r), fecha: r.fecha, cancion: D.cancion, sonido: D.sonido });
+      const post = await pedir('enviar', { id: r.id, canal: D.canal, caption: captionDe(r), fecha: r.fecha, cancion: D.cancion, audioPropio: !!D.audioPropio });
       r.bufferId = post.id; r.estado = 'programado'; r.caption = captionDe(r); llenos++;
     } catch (e) {
       r.estado = e.dudoso ? 'revisar' : 'elegido';
@@ -418,7 +472,7 @@ const programar = (lista) => trabajando(async () => {
   const sinFecha = lista.filter((r) => !r.fecha);
   if (sinFecha.length) throw new Error('Pon fecha y hora antes de programar.');
   if (lista.some((r) => { const t = captionDe(r); return t.length + (t.match(/\n/g) || []).length > 2200; })) throw new Error('Un caption pasa de 2200 caracteres. Acórtalo primero.');
-  if (!D.cancion && !await confirmar('No has elegido tu canción en Cuentas. ¿Programar sin música?', 'Programar sin música')) return;
+  if (!D.cancion && !await confirmar(D.audioPropio ? 'No has elegido la canción de Instagram en Cuentas. Tu audio sonará, pero no saldrá el enlace a la canción. ¿Programar así?' : 'No has elegido tu canción en Cuentas. ¿Programar sin música?', 'Programar así')) return;
   lista.forEach((r) => { r.estado = 'cola'; });
   await guardar(); await moverCola();
   const q = D.reels.filter((r) => r.estado === 'cola').length;
@@ -441,7 +495,7 @@ function vCalendario() {
   h('div', { class: 'fila' },
     r.estado === 'elegido' && boton('Programar', () => programar([r]), 'm p', { disabled: ocupado || !r.fecha }),
     r.estado !== 'publicado' && por('videos', r.videoId) && boton('Guardar en mi Mac', () => trabajando(async () => { await fabricar(r); await pedir('exportar', { id: r.id, nombre: nombre(r), caption: captionDe(r) }); avisar('Video guardado y caption copiado.'); }), 'm', { disabled: ocupado }),
-    ['elegido', 'error'].includes(r.estado) && boton('Caption', () => editarCaption(r), 'm'),
+    ['elegido', 'error'].includes(r.estado) && [boton('Caption', () => editarCaption(r), 'm'), D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm')],
     r.estado === 'programado' && boton('Cancelar', () => trabajando(async () => { if (!await confirmar('¿Quitar este reel de Buffer? No se publicará.', 'Quitar de Buffer')) return; await pedir('cancelar', r.bufferId); delete r.bufferId; r.estado = 'elegido'; await guardar(); }), 'm quitar', { disabled: ocupado }),
     r.estado === 'revisar' && [boton('Sí quedó en Buffer', seguro(() => cambiar(() => { r.estado = 'publicado'; delete r.error; })), 'm'), boton('No quedó, reintentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.error; })), 'm')],
     r.estado === 'error' && boton('Volver a intentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.bufferId; delete r.error; delete r.fecha; })), 'm'),
@@ -545,6 +599,10 @@ function vCuentas() {
       verCanciones && !verCanciones.facebook && h('div', { class: 'aviso', style: 'margin-top:12px' }, 'Tu Instagram está conectado a Buffer sin Facebook, por eso no puedo ver las canciones. En Buffer, vuelve a conectar el canal y elige la opción de Facebook. ', enlace('Abrir canales en Buffer', 'bufferCanales')),
       verCanciones?.facebook && h('div', { class: 'lista', style: 'margin-top:12px' }, verCanciones.canciones.length ? verCanciones.canciones.slice(0, 15).map((c) => h('div', { class: 'item' }, h('div', {}, h('strong', {}, c.title), h('div', { class: 'suave' }, `${c.displayArtist || '@' + (c.creatorUsername || '')} · ${c.type === 'music' ? 'Canción oficial' : 'Audio original, sin botón de Spotify'}`)),
         boton('Usar esta', seguro(() => cambiar(() => { D.cancion = c; verCanciones = null; })), 'm p'))) : h('p', {}, 'No salió ninguna. Prueba solo con el nombre de la canción o solo con el artista.')),
+      h('h2', {}, 'Parte que suena'),
+      h('p', { class: 'suave' }, 'Instagram no deja elegir desde aquí qué parte de la canción suena. Sube el archivo de tu canción y elige tú el fragmento: ese es el que se oye, y la canción de Instagram queda sin volumen, solo para el enlace.'),
+      D.audioPropio ? h('div', { class: 'fila' }, h('strong', {}, D.audioPropio.nombre), h('span', { class: 'suave' }, 'empieza en ' + minuto(D.audioPropio.desde)), boton('Elegir la parte', () => elegirFragmento(), 'm p'), boton('Cambiar archivo', seguro(subirAudio), 'm'),
+        boton('Quitar', seguro(() => cambiar(() => { D.audioPropio = null; })), 'm quitar')) : boton('Subir audio de mi computadora', seguro(subirAudio)),
       h('label', { class: 'check', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: D.sonido, onchange: seguro((e) => cambiar(() => { D.sonido = e.target.checked; })) }), 'Mantener también el sonido original del video')),
     h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '3. Ideas con Gemini'),
       claves.gemini ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Gemini conectado'), quitar('gemini')) : [h('ol', {}, h('li', {}, 'Entra con tu cuenta de Google y crea una clave gratis. ', enlace('Abrir Gemini', 'gemini')), h('li', {}, 'Cópiala y pégala aquí.')), clave('gemini')],

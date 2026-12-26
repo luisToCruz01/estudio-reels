@@ -69,14 +69,15 @@ function crear(clave, pedir = fetch) {
     return (await r.json()).id;
   }
 
-  function entrada({ canal, assetId, caption, fecha, cancion, sonido }) {
+  // Instagram documenta volúmenes de 1 a 100: un 0 podría ignorarse y sonar a 100. Con 1 no se oye.
+  function entrada({ canal, assetId, caption, fecha, cancion, audioPropio }) {
     const automatico = canal.type !== 'profile';
     const instagram = { type: 'reel', shouldShareToFeed: true };
     if (cancion && automatico) {
       instagram.audio = {
         audioId: cancion.id, title: cancion.title, duration: cancion.duration, type: cancion.type,
         displayArtist: cancion.displayArtist ?? null, creatorUsername: cancion.creatorUsername ?? null,
-        audioVolume: 100, videoVolume: sonido ? 100 : 0,
+        audioVolume: audioPropio ? 1 : 100, videoVolume: 100, // sin sonido propio, el video ya va en silencio
       };
     }
     return {

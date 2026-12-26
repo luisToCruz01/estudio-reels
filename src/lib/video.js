@@ -49,22 +49,39 @@ async function importar(origen, destino, miniatura, alAvanzar) {
   return { dur: (await info(destino)).dur, audio: i.audio };
 }
 
-// capas: [{ desde, png }] ya dibujadas a 1080x1920
-async function crear({ base, capas, salida, sonido, dur, audio }) {
+// Guarda una copia del audio y el dibujo de su onda para elegir el fragmento.
+async function importarAudio(origen, destino, onda) {
+  const i = await info(origen);
+  if (!i.audio || !i.dur) throw new Error('Ese archivo no tiene un audio que se pueda leer.');
+  await correr(['-i', origen, '-map', '0:a:0', '-vn', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', destino]);
+  await correr(['-i', destino, '-filter_complex', 'showwavespic=s=1200x140:colors=#08707f|#08707f:split_channels=0', '-frames:v', '1', onda]);
+  return { dur: (await info(destino)).dur };
+}
+
+// capas: [{ desde, png }] ya dibujadas a 1080x1920. musica: { archivo, desde } opcional
+async function crear({ base, capas, salida, sonido, dur, audio, musica }) {
   const args = ['-i', base];
   for (const c of capas) args.push('-i', c.png);
   const usaAudio = sonido && audio;
-  if (!usaAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+  if (musica) args.push('-ss', String(Math.max(0, Number(musica.desde) || 0)), '-i', musica.archivo);
+  else if (!usaAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
   let f = '', previo = '0:v';
   capas.forEach((c, i) => {
     f += `[${previo}][${i + 1}:v]overlay=0:0:enable='gte(t,${Number(c.desde) || 0})'[v${i}];`;
     previo = `v${i}`;
   });
   f += `[${previo}]format=yuv420p[v]`;
+  let pista = usaAudio ? '0:a:0' : `${capas.length + 1}:a`;
+  if (musica) {
+    // entrada y salida suaves para que el corte no suene a golpe
+    f += `;[${capas.length + 1}:a]aresample=48000,apad,atrim=0:${dur},afade=t=in:d=0.05,afade=t=out:st=${Math.max(0, dur - 0.4)}:d=0.4[m]`;
+    if (usaAudio) f += ';[0:a:0][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]';
+    pista = usaAudio ? '[a]' : '[m]';
+  }
   const tmp = salida + '.parcial.mp4';
-  await correr([...args, '-filter_complex', f, '-map', '[v]', '-map', usaAudio ? '0:a:0' : `${capas.length + 1}:a`, '-t', String(dur),
+  await correr([...args, '-filter_complex', f, '-map', '[v]', '-map', pista, '-t', String(dur),
     '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-profile:v', 'high', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', tmp]);
   await fs.rename(tmp, salida);
   return salida;
 }
-module.exports = { importar, crear, info, detener: () => activos.forEach((p) => p.kill()) };
+module.exports = { importar, importarAudio, crear, info, detener: () => activos.forEach((p) => p.kill()) };

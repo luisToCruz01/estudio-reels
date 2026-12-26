@@ -65,7 +65,18 @@ const acciones = {
   async borrarVideo(id) {
     for (const x of ['.mp4', '.jpg']) await fs.rm(dir('videos', idSeguro(id) + x), { force: true });
   },
-  async crearVideo({ id, videoId, capas, sonido, dur, audio }) {
+  async agregarAudio() {
+    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tu canción', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['mp3', 'm4a', 'wav', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'mov'] }] });
+    return r.canceled ? null : acciones.importarAudio(r.filePaths[0]);
+  },
+  async importarAudio(origen) {
+    const id = randomUUID();
+    try {
+      const i = await video.importarAudio(origen, dir('audios', id + '.m4a'), dir('audios', id + '.png'));
+      return { id, nombre: path.parse(origen).name, dur: i.dur, desde: 0 };
+    } catch (e) { for (const x of ['.m4a', '.png']) await fs.rm(dir('audios', id + x), { force: true }); throw e; }
+  },
+  async crearVideo({ id, videoId, capas, sonido, dur, audio, musica }) {
     idSeguro(id);
     const pngs = [];
     try {
@@ -74,7 +85,8 @@ const acciones = {
         await fs.writeFile(png, Buffer.from(c.png));
         pngs.push({ desde: c.desde, png });
       }
-      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, audio });
+      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, audio,
+        musica: musica && { archivo: dir('audios', idSeguro(musica.id) + '.m4a'), desde: musica.desde } });
     } finally { for (const p of pngs) await fs.rm(p.png, { force: true }); }
   },
   async exportar({ id, nombre, caption }) {
@@ -143,7 +155,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (ventana) { ventana.restore(); ventana.focus(); } });
   app.whenReady().then(async () => {
-    for (const c of ['videos', 'salidas', 'fuentes']) await fs.mkdir(dir(c), { recursive: true });
+    for (const c of ['videos', 'salidas', 'fuentes', 'audios']) await fs.mkdir(dir(c), { recursive: true });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
     await abrirVentana();

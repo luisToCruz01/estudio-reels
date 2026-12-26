@@ -1,6 +1,6 @@
 // Recorrido completo dentro de Electron con videos generados (incluye HEVC HDR como el del iPhone).
 // npx electron . --datos=carpeta_temporal --prueba=test/recorrido.js
-const { execFileSync } = require('node:child_process'), fs = require('node:fs'), path = require('node:path'), assert = require('node:assert');
+const { execFileSync, spawnSync } = require('node:child_process'), fs = require('node:fs'), path = require('node:path'), assert = require('node:assert');
 module.exports = async ({ app, ventana, acciones }) => {
   const ff = require('ffmpeg-static'), tmp = app.getPath('userData'), info = require('../src/lib/video').info;
   const js = (c) => ventana.webContents.executeJavaScript(c, true);
@@ -21,6 +21,19 @@ module.exports = async ({ app, ventana, acciones }) => {
     const ids = await js(`(async () => { cantidad = 5; await crearReels(); for (const r of D.reels) await fabricar(r); return D.reels.map((r) => r.id); })()`);
     assert.equal(ids.length, 2);
     for (const id of ids) { const i = await info(path.join(tmp, 'estudio', 'salidas', id + '.mp4')); assert.ok(i.video && i.audio && !i.hdr && Math.abs(i.dur - 2) < 0.2, JSON.stringify(i)); }
+    // audio propio: 10 s de silencio, luego un tono; el fragmento desde 12 s debe sonar y desde 0 no
+    const cancion = path.join(tmp, 'cancion.mp3');
+    execFileSync(ff, ['-y', '-v', 'error', '-f', 'lavfi', '-i', "aevalsrc='if(gte(t,10),0.5*sin(2*PI*440*t),0)':d=20:s=44100", cancion]);
+    const a = await acciones.importarAudio(cancion);
+    assert.ok(Math.abs(a.dur - 20) < 0.3 && fs.existsSync(path.join(tmp, 'estudio', 'audios', a.id + '.png')));
+    const volumen = (id) => { const r = spawnSync(ff, ['-hide_banner', '-i', path.join(tmp, 'estudio', 'salidas', id + '.mp4'), '-af', 'volumedetect', '-vn', '-f', 'null', '-']); return +/max_volume: ([-\d.]+)/.exec(r.stderr)[1]; };
+    for (const sonido of [false, true]) {
+      await js(`(async () => { D.sonido = ${sonido}; D.audioPropio = ${JSON.stringify(a)}; D.reels[0].audio = { id: D.audioPropio.id, desde: 12 }; for (const r of D.reels) await fabricar(r); })()`);
+      const [con, sin] = ids.map(volumen);
+      assert.ok(con > -12, `el fragmento no suena (${con})`);
+      if (!sonido) assert.ok(sin < -60, `el fragmento equivocado (${sin})`);
+      for (const id of ids) assert.ok(Math.abs((await info(path.join(tmp, 'estudio', 'salidas', id + '.mp4'))).dur - 2) < 0.2);
+    }
     await acciones.guardarClave('gemini', 'clave-prueba');
     assert.ok((await acciones.leer()).claves.gemini, 'la clave no se pudo guardar cifrada');
     console.log('RECORRIDO OK'); codigo = 0;
