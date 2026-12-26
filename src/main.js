@@ -1,6 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Menu } = require('electron');
 const path = require('node:path'), fs = require('node:fs/promises'), { randomUUID } = require('node:crypto'), { pathToFileURL } = require('node:url');
-const video = require('./lib/video'), buffer = require('./lib/buffer'), ia = require('./lib/ia');
+const video = require('./lib/video'), buffer = require('./lib/buffer'), ia = require('./lib/ia'), actualizar = require('./lib/actualizar');
 
 // Solo para pruebas en desarrollo: --datos=carpeta --prueba=archivo.js
 const opcion = (n) => (app.isPackaged ? '' : app.commandLine.getSwitchValue(n));
@@ -130,6 +130,27 @@ const acciones = {
     const ext = path.extname(r.filePaths[0]).toLowerCase(), id = 'propia-' + randomUUID().slice(0, 8);
     await fs.copyFile(r.filePaths[0], dir('fuentes', id + ext));
     return { id, nombre: path.parse(r.filePaths[0]).name.slice(0, 40), grupo: 'propias', espacio: 0, archivo: id + ext };
+  },
+  async buscarActualizacion() {
+    const r = await actualizar.buscar(app.getVersion(), process.arch);
+    // en desarrollo o fuera de Mac se avisa, pero no se reemplaza nada
+    return { ...r, actual: app.getVersion(), puede: app.isPackaged && process.platform === 'darwin' };
+  },
+  async instalarActualizacion() {
+    if (!app.isPackaged || process.platform !== 'darwin') throw new Error('Esta copia no se actualiza desde aquí.');
+    const actual = path.resolve(app.getPath('exe'), '..', '..', '..');
+    if (!actual.endsWith('.app') || actual.includes('/AppTranslocation/') || actual.startsWith('/Volumes/')) throw new Error('Mueve primero Estudio Reels a la carpeta Aplicaciones, ábrela desde ahí y vuelve a intentar.');
+    const n = await actualizar.buscar(app.getVersion(), process.arch);
+    if (!n.hay) return false;
+    const carpeta = dir('actualizacion'), dmg = path.join(carpeta, 'nueva.dmg');
+    await fs.mkdir(carpeta, { recursive: true });
+    await actualizar.descargar(n, dmg, (p) => ventana?.webContents.send('avance', { origen: 'actualizacion', p }));
+    let nueva;
+    try { nueva = await actualizar.preparar(dmg, carpeta, n.version); } catch (e) { await shell.openPath(dmg); throw new Error('No pude cambiarla sola. Te abrí el instalador: arrastra Estudio Reels a Aplicaciones y elige Reemplazar.'); }
+    await cola.catch(() => {});
+    await actualizar.cambiar({ pid: process.pid, nueva, actual, dmg, carpeta });
+    setTimeout(() => app.quit(), 300);
+    return true;
   },
   async abrir(cual) { if (Object.hasOwn(ENLACES, cual)) await shell.openExternal(ENLACES[cual]); },
   async copiar(t) { clipboard.writeText(String(t)); },

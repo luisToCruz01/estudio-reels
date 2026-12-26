@@ -31,5 +31,7 @@ jobs:
           "$APP/Contents/Resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg" -version | head -1
           "$APP/Contents/MacOS/Estudio Reels" & PID=$!
           sleep 12; kill -0 $PID; kill $PID
+      - name: Actualizar una app instalada y abierta
+        run: node test/actualizar-mac.js
       - uses: actions/upload-artifact@v4
         with: { name: "mac-${{ matrix.arch }}", path: dist/*.dmg }

@@ -629,31 +629,51 @@ function vCuentas() {
   ];
 }
 
+// ---------- actualizar ----------
+let version = '', versionNueva = '', bajando = null;
+const buscarActualizacion = seguro(async () => {
+  if (bajando !== null) return;
+  if (ocupado || importando.length) return avisar('Espera a que termine lo que está en curso.');
+  avisar('Buscando actualizaciones...');
+  const r = await pedir('buscarActualizacion');
+  versionNueva = r.hay ? r.version : ''; pintar();
+  if (!r.hay) return avisar(`Ya tienes la versión más nueva (${r.actual}).`);
+  if (!r.puede) return avisar(`Hay una versión ${r.version} publicada. Esta copia es la del proyecto y no se actualiza desde aquí.`);
+  if (!await confirmar(`Hay una versión nueva: ${r.version}. ${r.notas} La app se cerrará y se abrirá sola. Tus videos y textos se conservan.`, 'Actualizar ahora')) return;
+  if (ocupado) return avisar('Espera a que termine lo que está en curso.');
+  cerrarEditor(); if (vista === 'editor') vista = 'crear';
+  ocupado = true; bajando = 0; pintar();
+  try { await guardar(); await pedir('instalarActualizacion'); avisar('Lista. Reabriendo la app...'); } finally { bajando = null; ocupado = false; pintar(); }
+});
+
 // ---------- navegación ----------
 const VISTAS = { videos: ['Videos', vVideos], textos: ['Textos', vTextos], captions: ['Captions', vCaptions], estilos: ['Fuentes y fondos', vEstilos], crear: ['Crear reels', vCrear], calendario: ['Calendario', vCalendario], ideas: ['Ideas', vIdeas], cuentas: ['Cuentas', vCuentas], editor: ['Editor', () => [editor.raiz]] };
 function ir(v) { if (vista === 'editor' && v !== 'editor') cerrarEditor(); vista = v; pintar(); $('#vista').scrollTop = 0; }
 function pintar() {
   const n = { videos: D.videos.length, textos: D.textos.length, captions: D.captions.length, crear: D.reels.filter((r) => r.estado === 'propuesto').length, calendario: D.reels.filter((r) => ['elegido', 'cola', 'programado', 'revisar', 'error'].includes(r.estado)).length };
   $('#menu').replaceChildren(h('strong', {}, 'Estudio Reels'), ...Object.entries(VISTAS).filter(([k]) => k !== 'editor').flatMap(([k, [t]]) => [k === 'crear' || k === 'ideas' ? h('hr') : null,
-    h('button', { type: 'button', 'aria-current': k === (vista === 'editor' ? editor.volver : vista) ? 'page' : null, onclick: () => ir(k) }, t, n[k] ? h('span', {}, String(n[k])) : null)]).filter(Boolean));
+    h('button', { type: 'button', 'aria-current': k === (vista === 'editor' ? editor.volver : vista) ? 'page' : null, onclick: () => ir(k) }, t, n[k] ? h('span', {}, String(n[k])) : null)]).filter(Boolean),
+    h('button', { type: 'button', class: 'actualizar', title: `Versión ${version}`, onclick: buscarActualizacion }, bajando === null ? 'Actualizar' : 'Actualizando', h('span', {}, bajando !== null ? Math.round(bajando * 100) + '%' : versionNueva ? 'Hay nueva' : version)));
   const y = $('#vista').scrollTop;
   $('#vista').classList.toggle('en-editor', vista === 'editor');
   $('#vista').replaceChildren(...[VISTAS[vista][1](), h('datalist', { id: 'temas' }, temas().map((t) => h('option', { value: t })))].flat(4).filter((x) => x instanceof Node));
   $('#vista').scrollTop = y;
 }
 puente.alAvanzar(({ origen, p }) => {
+  if (origen === 'actualizacion') { bajando = p; const s = document.querySelector('.actualizar span'); if (s) s.textContent = Math.round(p * 100) + '%'; return; }
   const x = importando.find((i) => i.r === origen); if (x) x.p = p;
   const b = [...document.querySelectorAll('.barra')].find((e) => e.dataset.origen === origen); if (b) b.firstChild.style.width = p * 100 + '%';
 });
 (async () => {
   const r = await pedir('leer');
-  base = r.base; claves = r.claves; D = { ...VACIO, ...r.datos };
+  base = r.base; claves = r.claves; version = r.version; D = { ...VACIO, ...r.datos };
   // si la app se cerró a mitad de un envío no sabemos si llegó: que ella lo confirme
   D.reels.filter((x) => x.estado === 'enviando').forEach((x) => { x.estado = 'revisar'; x.error = 'La app se cerró mientras lo enviaba. Mira en Buffer si quedó.'; });
   await Promise.all(fuentes().map((f) => cargarFuente(f).catch(() => avisar(`No se pudo cargar la fuente ${f.nombre}.`, true))));
   pintar();
   window.listo = true;
   const revisar = () => { if (!ocupado && vista !== 'editor' && D.canal && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
+  pedir('buscarActualizacion').then((x) => { if (x.hay) { versionNueva = x.version; if (!document.querySelector('dialog') && vista !== 'editor') pintar(); } }).catch(() => {});
   if (D.canal && claves.buffer) revisar();
   setInterval(revisar, 30 * 6e4);
 })().catch((e) => avisar(e.message, true));

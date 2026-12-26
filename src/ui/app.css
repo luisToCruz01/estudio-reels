@@ -7,6 +7,7 @@ nav button{all:unset;padding:9px 12px;border-radius:8px;cursor:pointer;display:f
 nav button:hover{background:#1b474e}
 nav button[aria-current=page]{background:#fff;color:#12363c;font-weight:600}
 nav button span{opacity:.75;font-variant-numeric:tabular-nums}
+nav button.actualizar{margin-top:auto;border:1px solid #2b565d}
 nav hr{width:100%;border:0;border-top:1px solid #2b565d;margin:10px 0}
 main{overflow:auto;padding:32px 36px 60px;outline:0}
 h1{font-size:25px;margin:0 0 4px;letter-spacing:-.01em}

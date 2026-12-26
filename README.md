@@ -33,6 +33,10 @@ Tus claves quedan cifradas en tu computadora.
 6. **Calendario:** pon fecha y hora, y pulsa Programar.
 7. **Ideas:** pide sugerencias y dile qué te gustó y qué no.
 
+## Actualizar
+
+Pulsa **Actualizar**, abajo en la barra lateral. Si hay una versión nueva, la app la descarga, se cierra y se abre sola. Mac puede pedirte permiso o tu contraseña la primera vez.
+
 ## Desarrollo
 
 ```
