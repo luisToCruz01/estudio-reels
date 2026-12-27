@@ -1,13 +1,17 @@
 // Cliente de la API de Buffer (https://developers.buffer.com). Corre en el proceso principal.
 const fs = require('node:fs/promises');
+const { REDES, ajustar } = require('./redes');
 const API = 'https://api.buffer.com', SUBIDAS = 'https://uploads.buffer.com/uploads';
+
+const PARTE = 48 * 1024 * 1024;
+const SIN_PERMISO = 'A tu clave de Buffer le falta permiso para subir archivos. Crea otra con todos los permisos marcados.';
 
 class ErrorBuffer extends Error {
   // dudoso: no sabemos si Buffer llegó a crear la publicación, no se debe reintentar solo
   constructor(m, dudoso = false) { super(m); this.dudoso = dudoso; }
 }
 
-function crear(clave, pedir = fetch) {
+function crear(clave, pedir = fetch, espera = 3000) {
   async function gql(query, variables, { muta = false } = {}) {
     let r, j;
     try {
@@ -33,10 +37,11 @@ function crear(clave, pedir = fetch) {
     const todos = [];
     for (const o of account.organizations) {
       const d = await gql(`query($o: OrganizationId!) { channels(input: { organizationId: $o }) {
-        id name service type isDisconnected isLocked isQueuePaused hasActiveMemberDevice } }`, { o: o.id });
-      todos.push(...d.channels.map((c) => ({ ...c, organizacion: o.id, limite: o.limits.scheduledPosts })));
+        id name service type isDisconnected isLocked isQueuePaused hasActiveMemberDevice
+        metadata { ... on PinterestMetadata { boards { serviceId name } } } } }`, { o: o.id });
+      todos.push(...d.channels.map(({ metadata, ...c }) => ({ ...c, tableros: metadata?.boards, organizacion: o.id, limite: o.limits.scheduledPosts })));
     }
-    return todos.filter((c) => c.service === 'instagram');
+    return todos.filter((c) => Object.hasOwn(REDES, c.service));
   }
 
   async function buscarCancion(canalId, texto) {
@@ -49,9 +54,35 @@ function crear(clave, pedir = fetch) {
     return { facebook: true, canciones: [...r.audio].sort((a, b) => (b.type === 'music') - (a.type === 'music')) };
   }
 
+  // Más de 100 MB no caben en una petición: el archivo viaja en partes (protocolo tus).
+  async function subirPorPartes(datos, organizacion) {
+    const b64 = (t) => Buffer.from(t).toString('base64'), H = { Authorization: `Bearer ${clave}`, 'Tus-Resumable': '1.0.0' };
+    const corte = () => new ErrorBuffer('Se cortó la subida del video. Intenta otra vez.');
+    const r = await pedir(SUBIDAS, { method: 'POST', signal: AbortSignal.timeout(60000), headers: { ...H, 'Upload-Length': String(datos.length),
+      'Upload-Metadata': `filename ${b64('reel.mp4')},organizationId ${b64(organizacion)}` } }).catch(() => { throw corte(); });
+    if (r.status === 403) throw new ErrorBuffer(SIN_PERMISO);
+    if (!r.ok) throw new ErrorBuffer(`Buffer no aceptó el video (${r.status}).`);
+    const url = new URL(r.headers.get('location'), SUBIDAS);
+    if (url.origin !== new URL(SUBIDAS).origin) throw new ErrorBuffer('Buffer respondió una dirección de subida extraña.');
+    for (let i = 0, fallos = 0; i < datos.length;) {
+      let p = null;
+      try {
+        p = await pedir(url.href, { method: 'PATCH', signal: AbortSignal.timeout(600000), body: datos.subarray(i, i + PARTE),
+          headers: { ...H, 'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': String(i) } });
+      } catch { /* se pregunta abajo hasta dónde llegó */ }
+      if (p?.status === 200) return (await p.json()).id;
+      if (p?.ok) { i = Number(p.headers.get('upload-offset')) || i + PARTE; continue; }
+      if (++fallos > 3) throw corte();
+      await new Promise((ok) => setTimeout(ok, espera * fallos));
+      const h = await pedir(url.href, { method: 'HEAD', headers: H, signal: AbortSignal.timeout(30000) }).catch(() => null);
+      if (h?.ok) i = Number(h.headers.get('upload-offset')) || 0;
+    }
+    throw corte();
+  }
+
   async function subir(archivo, organizacion) {
     const datos = await fs.readFile(archivo);
-    if (datos.length > 100 * 1024 * 1024) throw new ErrorBuffer('El video pesa más de 100 MB. Usa uno más corto.');
+    if (datos.length > PARTE * 2) return subirPorPartes(datos, organizacion);
     const b64 = (t) => Buffer.from(t).toString('base64');
     let r;
     try {
@@ -64,26 +95,33 @@ function crear(clave, pedir = fetch) {
         },
       });
     } catch { throw new ErrorBuffer('Se cortó la subida del video. Intenta otra vez.'); }
-    if (r.status === 403) throw new ErrorBuffer('A tu clave de Buffer le falta permiso para subir archivos. Crea otra con todos los permisos marcados.');
+    if (r.status === 403) throw new ErrorBuffer(SIN_PERMISO);
     if (!r.ok) throw new ErrorBuffer(`Buffer no aceptó el video (${r.status}).`);
     return (await r.json()).id;
   }
 
-  // Instagram documenta volúmenes de 1 a 100: un 0 podría ignorarse y sonar a 100. Con 1 no se oye.
-  function entrada({ canal, assetId, caption, fecha, cancion, audioPropio }) {
-    const automatico = canal.type !== 'profile';
-    const instagram = { type: 'reel', shouldShareToFeed: true };
-    if (cancion && automatico) {
-      instagram.audio = {
-        audioId: cancion.id, title: cancion.title, duration: cancion.duration, type: cancion.type,
-        displayArtist: cancion.displayArtist ?? null, creatorUsername: cancion.creatorUsername ?? null,
-        audioVolume: audioPropio ? 1 : 100, videoVolume: 100, // sin sonido propio, el video ya va en silencio
+  // Lo que pide cada red. aviso: Buffer manda un recordatorio al teléfono y ella publica a mano.
+  function entrada({ canal, assetId, caption, fecha, cancion, volumenCancion = 100, aviso, titulo, tablero, dur = 0 }) {
+    const red = canal.service, texto = ajustar(caption || '', red);
+    const automatico = red === 'instagram' ? canal.type !== 'profile' && !aviso : !(red === 'facebook' && canal.type === 'group');
+    const metadata = {};
+    if (red === 'instagram') {
+      const ig = metadata.instagram = { type: 'reel', shouldShareToFeed: true };
+      const i = cancion?.instagram, artista = i && (i.displayArtist || i.creatorUsername);
+      if (cancion && !automatico) ig.stickerFields = { music: (i ? [i.title, artista].filter(Boolean).join(', ') : cancion.nombre) };
+      // Instagram documenta volúmenes de 1 a 100: un 0 podría ignorarse y sonar a 100. Con 1 no se oye.
+      else if (i) ig.audio = {
+        audioId: i.id, title: i.title, duration: i.duration, type: i.type, displayArtist: i.displayArtist ?? null, creatorUsername: i.creatorUsername ?? null,
+        audioVolume: Math.min(100, Math.max(1, Math.round(volumenCancion))), videoVolume: 100,
       };
     }
+    if (red === 'facebook') metadata.facebook = { type: automatico ? 'reel' : 'post' };
+    if (red === 'youtube') metadata.youtube = { type: dur > 180 ? 'regularVideo' : 'short', categoryId: '22', privacy: 'public', madeForKids: false,
+      title: [...(titulo || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim()].slice(0, 100).join('').trim() || 'Video' };
+    if (red === 'pinterest') metadata.pinterest = { boardServiceId: tablero, title: [...(titulo || '')].slice(0, 100).join('') };
     return {
-      channelId: canal.id, text: caption, mode: 'customScheduled', dueAt: fecha,
-      schedulingType: automatico ? 'automatic' : 'notification',
-      assets: [{ video: { id: assetId } }], metadata: { instagram },
+      channelId: canal.id, text: texto, mode: 'customScheduled', dueAt: fecha, schedulingType: automatico ? 'automatic' : 'notification',
+      assets: [{ video: { id: assetId } }], ...(Object.keys(metadata).length ? { metadata } : {}),
     };
   }
 

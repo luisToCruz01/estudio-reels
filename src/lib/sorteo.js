@@ -9,6 +9,16 @@
     return mismo.length ? mismo : captions.filter((c) => norm(c.tema) === GENERAL);
   }
 
+  const temasDe = (x) => (x.temas || []).map(norm).filter(Boolean);
+  const libre = (x) => { const t = temasDe(x); return !t.length || t.includes(GENERAL); };
+  // un video sin tema sirve para todos
+  const videoVa = (v, tema) => libre(v) || temasDe(v).includes(norm(tema));
+  // primero las canciones de ese tema; si no hay, las que no tienen tema
+  function cancionesPara(tema, canciones) {
+    const mismo = canciones.filter((c) => temasDe(c).includes(norm(tema)));
+    return mismo.length ? mismo : canciones.filter(libre);
+  }
+
   // elige al azar entre los de menor puntaje
   function menor(lista, puntaje, azar) {
     let mejor = Infinity, grupo = [];
@@ -26,7 +36,7 @@
   }
 
   /**
-   * @param {object} o videos, textos, captions, fuentes[], fondos[], previos[], cantidad,
+   * @param {object} o videos, textos, captions, canciones (opcional), fuentes[], fondos[], previos[], cantidad,
    *                   cabe(videoId, texto, fuente) opcional, azar opcional
    * @returns {{reels: object[], avisos: string[]}}
    */
@@ -40,10 +50,16 @@
       const temas = [...new Set(sinCaption.map((t) => t.tema || 'sin tema'))].join(', ');
       avisos.push(`Hay textos sin caption de su tema (${temas}). Agrega uno de ese tema o uno "general".`);
     }
-    const textos = o.textos.filter((t) => !sinCaption.includes(t));
+    const canciones = o.canciones || [];
+    const temasUnicos = (l) => [...new Set(l.map((t) => t.tema || 'sin tema'))].join(', ');
+    const sinVideo = o.videos.length ? o.textos.filter((t) => !sinCaption.includes(t) && !o.videos.some((v) => videoVa(v, t.tema))) : [];
+    if (sinVideo.length) avisos.push(`Hay textos sin un video de su tema (${temasUnicos(sinVideo)}). Marca ese tema en un video o deja alguno sin tema.`);
+    const textos = o.textos.filter((t) => !sinCaption.includes(t) && !sinVideo.includes(t));
+    const sinCancion = canciones.length ? textos.filter((t) => !cancionesPara(t.tema, canciones).length) : [];
+    if (sinCancion.length) avisos.push(`Hay textos sin una canción de su tema (${temasUnicos(sinCancion)}). Esos reels salen sin canción.`);
     const usadas = new Set(previos.map((r) => r.videoId + '|' + r.textoId));
     const nV = contar(previos, 'videoId'), nT = contar(previos, 'textoId'), nC = contar(previos, 'captionId');
-    const nF = contar(previos, 'fuente'), nB = contar(previos, 'fondo');
+    const nF = contar(previos, 'fuente'), nB = contar(previos, 'fondo'), nM = contar(previos, 'cancionId');
     const mas = (m, k) => m.set(k, (m.get(k) || 0) + 1);
     const reels = [];
     let noCabe = 0;
@@ -53,7 +69,7 @@
 
     while (reels.length < o.cantidad) {
       const parejas = [];
-      for (const v of o.videos) for (const t of textos) if (!usadas.has(v.id + '|' + t.id)) parejas.push({ v, t });
+      for (const v of o.videos) for (const t of textos) if (videoVa(v, t.tema) && !usadas.has(v.id + '|' + t.id)) parejas.push({ v, t });
       if (!parejas.length) break;
       const cerca = separar > 0 ? recientes.slice(-separar) : [];
       const { v, t } = menor(parejas, (p) =>
@@ -68,6 +84,8 @@
       }
       const c = menor(captionsPara(t, o.captions), (x) => nC.get(x.id) || 0, azar);
       const reel = { videoId: v.id, textoId: t.id, captionId: c.id, fuente, fondo: rota(o.fondos, nB, ultimo.fondo) };
+      const ids = cancionesPara(t.tema, canciones).map((x) => x.id);
+      if (ids.length) { reel.cancionId = rota(ids, nM, ultimo.cancionId); mas(nM, reel.cancionId); }
       mas(nV, v.id); mas(nT, t.id); mas(nC, c.id); mas(nF, reel.fuente); mas(nB, reel.fondo);
       recientes.push(v.id); reels.push(reel); ultimo = reel;
     }
@@ -95,6 +113,6 @@
     return fechas;
   }
 
-  const api = { sortear, armarCaption, repartirFechas, captionsPara };
+  const api = { sortear, armarCaption, repartirFechas, captionsPara, cancionesPara };
   if (typeof module !== 'undefined') module.exports = api; else raiz.Sorteo = api;
 })(this);

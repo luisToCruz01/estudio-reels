@@ -37,6 +37,23 @@ test('salta lo que no cabe', () => {
   const r = sortear({ ...base(), cabe: (v) => v !== 'v0', cantidad: 30 });
   assert.equal(r.reels.length, 30); assert.ok(!r.reels.some((x) => x.videoId === 'v0'));
 });
+test('videos y canciones respetan el tema del texto', () => {
+  const o = { ...base(), cantidad: 60 };
+  o.videos = [{ id: 'nav', temas: ['navidad'] }, { id: 'ex', temas: ['Ex'] }, { id: 'libre' }, { id: 'libre2', temas: [] }];
+  o.canciones = [{ id: 'm1', temas: ['EX'] }, { id: 'm2', temas: ['ex', 'otro'] }, { id: 'm3', temas: [] }];
+  const { reels } = sortear(o); assert.ok(reels.length >= 50);
+  for (const r of reels) {
+    const tema = o.textos.find((t) => t.id === r.textoId).tema;
+    assert.notEqual(r.videoId, tema === 'ex' ? 'nav' : 'ex');
+    assert.ok(tema === 'ex' ? ['m1', 'm2'].includes(r.cancionId) : r.cancionId === 'm3');
+  }
+  const n = (k) => reels.filter((r) => r.cancionId === k).length; assert.ok(Math.abs(n('m1') - n('m2')) <= 1);
+});
+test('avisa si un tema no tiene video o canción', () => {
+  const r = sortear({ ...base(), videos: [{ id: 'v', temas: ['ex'] }], canciones: [{ id: 'm', temas: ['Navidad'] }], cantidad: 3 });
+  assert.match(r.avisos[0], /sin un video.*Navidad/); assert.match(r.avisos[1], /sin una canción.*ex/);
+  assert.equal(r.reels.length, 3); assert.ok(r.reels.every((x) => x.cancionId === undefined));
+});
 test('funciona sin nada y con un solo video', () => {
   assert.equal(sortear({ ...base(), videos: [] }).reels.length, 0);
   assert.equal(sortear({ ...base(), videos: lista(1, 'v'), cantidad: 5 }).reels.length, 5);

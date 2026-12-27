@@ -1,8 +1,8 @@
 {
   "name": "estudio-reels",
   "productName": "Estudio Reels",
-  "version": "1.2.1",
-  "description": "Crea reels con texto a partir de tus videos y programalos en Instagram",
+  "version": "2.0.0",
+  "description": "Crea reels con texto a partir de tus videos y programalos en tus redes",
   "main": "src/main.js",
   "license": "MIT",
   "author": "luisToCruz01",

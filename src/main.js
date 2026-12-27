@@ -1,14 +1,15 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Menu } = require('electron');
 const path = require('node:path'), fs = require('node:fs/promises'), { randomUUID } = require('node:crypto'), { pathToFileURL } = require('node:url');
-const video = require('./lib/video'), buffer = require('./lib/buffer'), ia = require('./lib/ia'), actualizar = require('./lib/actualizar');
+const video = require('./lib/video'), buffer = require('./lib/buffer'), ia = require('./lib/ia'), actualizar = require('./lib/actualizar'), whisper = require('./lib/whisper');
 
 // Solo para pruebas en desarrollo: --datos=carpeta --prueba=archivo.js
 const opcion = (n) => (app.isPackaged ? '' : app.commandLine.getSwitchValue(n));
 if (opcion('datos')) app.setPath('userData', path.resolve(opcion('datos')));
 const dir = (...p) => path.join(app.getPath('userData'), 'estudio', ...p);
 const ENLACES = {
-  buffer: 'https://buffer.com/signup', bufferCanales: 'https://publish.buffer.com/channels',
+  buffer: 'https://buffer.com/signup', bufferCanales: 'https://publish.buffer.com/settings/channels',
   bufferClave: 'https://publish.buffer.com/settings/api', gemini: 'https://aistudio.google.com/apikey',
+  whisper: 'https://console.groq.com/keys', facebookPagina: 'https://www.facebook.com/pages/create', facebookInstagram: 'https://www.facebook.com/settings/?tab=linked_instagram',
 };
 let ventana;
 
@@ -41,8 +42,10 @@ async function clienteBuffer() {
 let cola = Promise.resolve();
 const acciones = {
   async leer() {
-    const c = await claves();
-    return { datos: await leerJSON(dir('datos.json')), base: pathToFileURL(dir()).href, claves: { buffer: !!c.buffer, gemini: !!c.gemini }, version: app.getVersion() };
+    const c = await claves(), datos = await leerJSON(dir('datos.json'));
+    // antes de pasar los datos de la 1.x al formato con varias cuentas se guarda una copia
+    if (datos && !datos.cuentas) await fs.copyFile(dir('datos.json'), dir('datos-antes-de-2.0.json')).catch(() => {});
+    return { datos, base: pathToFileURL(dir()).href, claves: { buffer: !!c.buffer, gemini: !!c.gemini, whisper: !!c.whisper }, version: app.getVersion() };
   },
   guardar(datos) {
     cola = cola.catch(() => {}).then(async () => {
@@ -51,8 +54,8 @@ const acciones = {
     });
     return cola;
   },
-  async elegirVideos() {
-    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tus videos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'avi', 'webm', 'mkv'] }] });
+  async elegirVideos(uno) {
+    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tus videos', properties: uno ? ['openFile'] : ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'avi', 'webm', 'mkv'] }] });
     return r.canceled ? [] : r.filePaths;
   },
   async importar(origen) {
@@ -65,29 +68,50 @@ const acciones = {
   async borrarVideo(id) {
     for (const x of ['.mp4', '.jpg']) await fs.rm(dir('videos', idSeguro(id) + x), { force: true });
   },
-  async agregarAudio() {
-    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tu canción', properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['mp3', 'm4a', 'wav', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'mov'] }] });
-    return r.canceled ? null : acciones.importarAudio(r.filePaths[0]);
+  async elegirAudios(uno) {
+    const r = await dialog.showOpenDialog(ventana, { title: 'Elige tus canciones', properties: uno ? ['openFile'] : ['openFile', 'multiSelections'], filters: [{ name: 'Audio', extensions: ['mp3', 'm4a', 'wav', 'aac', 'aif', 'aiff', 'flac', 'ogg', 'mp4', 'mov'] }] });
+    return r.canceled ? [] : r.filePaths;
   },
   async importarAudio(origen) {
     const id = randomUUID();
     try {
       const i = await video.importarAudio(origen, dir('audios', id + '.m4a'), dir('audios', id + '.png'));
-      return { id, nombre: path.parse(origen).name, dur: i.dur, desde: 0 };
+      return { id, nombre: path.parse(origen).name, dur: i.dur };
     } catch (e) { for (const x of ['.m4a', '.png']) await fs.rm(dir('audios', id + x), { force: true }); throw e; }
   },
-  async crearVideo({ id, videoId, capas, sonido, dur, inicio, audio, musica }) {
+  async transcribir(videoId, idioma) {
+    const c = (await claves()).whisper;
+    if (!c) throw new Error('Falta la clave de Whisper en la sección Cuentas.');
+    const voz = dir('salidas', idSeguro(videoId) + '-voz.mp3');
+    try {
+      await video.extraerVoz(dir('videos', videoId + '.mp4'), voz);
+      return await whisper.transcribir(c, voz, idioma);
+    } finally { await fs.rm(voz, { force: true }); }
+  },
+  async crearVideo({ id, videoId, capas, subs, sonido, dur, inicio, audio, musica }) {
     idSeguro(id);
-    const pngs = [];
+    const pngs = [], sueltos = [];
     try {
       for (const [i, c] of capas.entries()) {
         const png = dir('salidas', `${id}-${i}.png`);
         await fs.writeFile(png, Buffer.from(c.png));
         pngs.push({ desde: c.desde, hasta: c.hasta, png });
       }
-      return await video.crear({ base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, inicio, audio,
-        musica: musica && { archivo: dir('audios', idSeguro(musica.id) + '.m4a'), desde: musica.desde } });
-    } finally { for (const p of pngs) await fs.rm(p.png, { force: true }); }
+      let lista = null;
+      if (subs?.length) {
+        // las imágenes se listan por nombre, junto a la lista, para no depender de la ruta
+        lista = dir('salidas', id + '-subs.txt'); sueltos.push(lista);
+        const lineas = ['ffconcat version 1.0'];
+        for (const s of subs) {
+          const nombre = `${id}-sub-${Number(s.n)}.png`;
+          if (s.png) { sueltos.push(dir('salidas', nombre)); await fs.writeFile(dir('salidas', nombre), Buffer.from(s.png)); }
+          lineas.push(`file ${nombre}`, `duration ${s.dur.toFixed(3)}`);
+        }
+        await fs.writeFile(lista, lineas.join('\n') + '\n');
+      }
+      return await video.crear({ subs: lista, alAvanzar: (p) => ventana?.webContents.send('avance', { origen: id, p }), base: dir('videos', idSeguro(videoId) + '.mp4'), capas: pngs, salida: dir('salidas', id + '.mp4'), sonido, dur, inicio, audio,
+        musica: musica && { archivo: dir('audios', idSeguro(musica.id) + '.m4a'), desde: musica.desde, volumen: musica.volumen } });
+    } finally { for (const p of [...pngs.map((x) => x.png), ...sueltos]) await fs.rm(p, { force: true }); }
   },
   async exportar({ id, nombre, caption }) {
     const carpeta = path.join(app.getPath('videos'), 'Estudio Reels');
@@ -100,7 +124,7 @@ const acciones = {
     return destino;
   },
   async guardarClave(nombre, valor) {
-    if (!['buffer', 'gemini'].includes(nombre)) throw new Error('Clave desconocida');
+    if (!['buffer', 'gemini', 'whisper'].includes(nombre)) throw new Error('Clave desconocida');
     const c = (await leerJSON(dir('claves.json'))) || {};
     if (valor) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error('El llavero de la computadora no está disponible y no puedo guardar la clave de forma segura.');

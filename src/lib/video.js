@@ -58,10 +58,19 @@ async function importarAudio(origen, destino, onda) {
   return { dur: (await info(destino)).dur };
 }
 
-// capas: [{ desde, png }] ya dibujadas a 1080x1920. musica: { archivo, desde } opcional
-async function crear({ base, capas, salida, sonido, dur, inicio = 0, audio, musica }) {
+// Solo la voz, liviana, para enviarla a transcribir.
+const extraerVoz = (origen, destino) => correr(['-i', origen, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', destino]);
+
+// Instagram acepta hasta 300 MB y 25 Mbps
+const tope = (dur) => Math.round(Math.min(16000, (270 * 8 * 1024) / Math.max(1, dur)));
+
+// capas: [{ desde, png }] ya dibujadas a 1080x1920. musica: { archivo, desde, volumen } opcional
+// subs: archivo con la lista de imágenes de los subtítulos y cuánto dura cada una (una sola entrada para todos)
+async function crear({ base, capas, subs, salida, sonido, dur, inicio = 0, audio, musica, alAvanzar }) {
   const args = ['-ss', String(Math.max(0, Number(inicio) || 0)), '-i', base];
   for (const c of capas) args.push('-i', c.png);
+  if (subs) args.push('-f', 'concat', '-safe', '0', '-i', subs);
+  const nAudio = capas.length + (subs ? 2 : 1);
   const usaAudio = sonido && audio;
   if (musica) args.push('-ss', String(Math.max(0, Number(musica.desde) || 0)), '-i', musica.archivo);
   else if (!usaAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
@@ -71,18 +80,20 @@ async function crear({ base, capas, salida, sonido, dur, inicio = 0, audio, musi
     f += `[${previo}][${i + 1}:v]overlay=0:0:enable='gte(t,${a})*lt(t,${b})'[v${i}];`;
     previo = `v${i}`;
   });
+  if (subs) { f += `[${capas.length + 1}:v]format=rgba[s];[${previo}][s]overlay=0:0:eof_action=repeat[vs];`; previo = 'vs'; }
   f += `[${previo}]format=yuv420p[v]`;
-  let pista = usaAudio ? '0:a:0' : `${capas.length + 1}:a`;
+  let pista = usaAudio ? '0:a:0' : `${nAudio}:a`;
   if (musica) {
     // entrada y salida suaves para que el corte no suene a golpe
-    f += `;[${capas.length + 1}:a]aresample=48000,apad,atrim=0:${dur},afade=t=in:d=0.05,afade=t=out:st=${Math.max(0, dur - 0.4)}:d=0.4[m]`;
+    f += `;[${nAudio}:a]aresample=48000,volume=${musica.volumen ?? 1},apad,atrim=0:${dur},afade=t=in:d=0.05,afade=t=out:st=${Math.max(0, dur - 0.4)}:d=0.4[m]`;
     if (usaAudio) f += ';[0:a:0][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]';
     pista = usaAudio ? '[a]' : '[m]';
   }
   const tmp = salida + '.parcial.mp4';
   await correr([...args, '-filter_complex', f, '-map', '[v]', '-map', pista, '-t', String(dur),
-    '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-profile:v', 'high', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', tmp]);
+    '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-maxrate', `${tope(dur)}k`, '-bufsize', `${tope(dur) * 2}k`,
+    '-profile:v', 'high', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp], { alAvanzar, total: dur });
   await fs.rename(tmp, salida);
   return salida;
 }
-module.exports = { importar, importarAudio, crear, info, detener: () => activos.forEach((p) => p.kill()) };
+module.exports = { importar, importarAudio, extraerVoz, crear, info, detener: () => activos.forEach((p) => p.kill()) };

@@ -1,12 +1,10 @@
-/* global Estilos, Sorteo, Texto, puente */
+/* global Estilos, Sorteo, Texto, Datos, Redes, puente, abrirEditor, cerrarEditor, editor, elegirFragmento, elegirTemas, verTemas, borrarSiSobra, vCanciones, vSubtitulos, usarCuenta, nuevaCuenta, quitarCuenta */
 const { FUENTES, FONDOS } = Estilos;
 const $ = (s) => document.querySelector(s);
-const VACIO = {
-  videos: [], textos: [], captions: [], hashtags: '', reels: [], ideas: [], fuentesPropias: [],
-  favFuentes: ['LibreCaslonCondensed'], favFondos: ['blanco'], canal: null, cancion: null, audioPropio: null, sonido: false, perfil: '',
-};
-let D = structuredClone(VACIO), base = '', claves = {}, vista = 'videos', filtro = 'propuesto', temaIdea = '', importando = [], ocupado = false;
-let verCanales = null, verCanciones = null, avisosCrear = [];
+const { REDES } = Redes;
+// G: todo lo guardado. D: la cuenta de trabajo elegida.
+let G = Datos.migrar(null, () => crypto.randomUUID()), D = G.cuentas[0], base = '', claves = {}, vista = 'videos', filtro = 'propuesto', temaIdea = '', importando = [], ocupado = false;
+let avisosCrear = [];
 const lienzo = document.createElement('canvas').getContext('2d');
 
 // ---------- utilidades ----------
@@ -23,13 +21,15 @@ function h(tag, props = {}, ...hijos) {
 }
 const boton = (t, onclick, clase = '', extra = {}) => h('button', { class: 'b ' + clase, type: 'button', onclick, ...extra }, t);
 const id = () => crypto.randomUUID();
-const guardar = () => pedir('guardar', D);
-const fuentes = () => [...FUENTES, ...D.fuentesPropias];
+const guardar = () => pedir('guardar', G);
+const fuentes = () => [...FUENTES, ...G.fuentesPropias];
 const fuenteDe = (i) => fuentes().find((f) => f.id === i) || FUENTES[0];
 const fondoDe = (i) => FONDOS.find((f) => f.id === i) || FONDOS[0];
-const por = (lista, i) => D[lista].find((x) => x.id === i);
+// la cuenta a la que pertenece un reel (se puede enviar uno de otra cuenta mientras se trabaja en esta)
+const cuentaDe = (r) => (D.reels.includes(r) ? D : G.cuentas.find((c) => c.reels.includes(r)) || D);
+const por = (lista, i, c = D) => c[lista].find((x) => x.id === i);
 const frase = (t) => (t ? t.cajas.map((c) => c.t).join('\n') : '');
-const temas = () => [...new Set([...D.textos, ...D.captions].map((x) => x.tema).filter(Boolean))].sort();
+const temas = () => [...new Set([...D.textos.map((x) => x.tema), ...D.captions.map((x) => x.tema), ...D.videos.flatMap((x) => x.temas || []), ...D.canciones.flatMap((x) => x.temas || [])].filter(Boolean))].sort();
 const fechaLarga = (f) => new Date(f).toLocaleString('es', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const paraInput = (f) => { const d = new Date(f); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
 const urlVideo = (i, ext) => `${base}/videos/${i}.${ext}`;
@@ -71,25 +71,30 @@ async function cargarFuente(f) {
 // cajas que se dibujan: las editadas a mano o, si no, el acomodo automático. null si no cabe
 function cajasDe(reel) {
   if (reel.diseno) return reel.diseno.cajas;
-  const v = por('videos', reel.videoId), t = por('textos', reel.textoId), f = fuenteDe(reel.fuente);
+  if (reel.hablado) return [];
+  const c = cuentaDe(reel), v = por('videos', reel.videoId, c), t = por('textos', reel.textoId, c), f = fuenteDe(reel.fuente);
   const g = v && t ? Texto.acomodar(lienzo, t, f, v.zonas) : null;
   return g && Texto.deGrupos(g, f, fondoDe(reel.fondo));
 }
 // tramo del video que se usa
 function tramoDe(reel) {
-  const total = por('videos', reel.videoId)?.dur || 0;
+  const total = por('videos', reel.videoId, cuentaDe(reel))?.dur || 0;
   const a = reel.diseno?.inicio || 0, b = Math.min(total, reel.diseno?.fin ?? total);
   return { a, b, dur: b - a };
 }
 // el texto que lleva el reel, con los cambios hechos en el editor
-const textoDe = (reel) => (reel.diseno ? { cajas: reel.diseno.cajas.filter((c) => c.t.trim()) } : por('textos', reel.textoId));
+const textoDe = (reel) => (reel.diseno ? { cajas: reel.diseno.cajas.filter((c) => c.t.trim()) } : por('textos', reel.textoId, cuentaDe(reel)));
+// nombre corto para mostrar y para el título en YouTube
+const nombreDe = (r) => (r.hablado ? por('videos', r.videoId, cuentaDe(r))?.nombre : frase(textoDe(r)).replace(/(^|\n)\s*-\s*/g, '$1').replace(/\s+/g, ' ').trim()) || 'Reel';
 
 function escena(reel, { video = true } = {}) {
   const c = h('canvas', { width: 540, height: 960 });
   const ctx = c.getContext('2d'); ctx.scale(0.5, 0.5);
   const cajas = cajasDe(reel), tramo = tramoDe(reel);
   const dib = (t) => { ctx.clearRect(0, 0, 1080, 1920); if (cajas) Texto.dibujarCajas(ctx, cajas, t); };
-  dib();
+  // con subtítulos, la portada muestra solo el primero
+  const primero = cajas?.find((k) => k.sub)?.desde;
+  dib(primero);
   const caja = h('div', { class: 'escena' }, h('img', { src: urlVideo(reel.videoId, 'jpg'), alt: '', loading: 'lazy' }), c);
   if (!cajas) caja.append(h('span', { class: 'marca' }, 'El texto no cabe'));
   if (video) {
@@ -99,78 +104,45 @@ function escena(reel, { video = true } = {}) {
       v = h('video', { src: urlVideo(reel.videoId, 'mp4'), muted: true, loop: true, autoplay: true });
       v.currentTime = tramo.a; c.before(v); paso();
     };
-    caja.onmouseleave = () => { cancelAnimationFrame(r); v?.remove(); v = null; dib(); };
+    caja.onmouseleave = () => { cancelAnimationFrame(r); v?.remove(); v = null; dib(primero); };
   }
   return caja;
 }
 async function fabricar(reel) {
-  const v = por('videos', reel.videoId), cajas = cajasDe(reel), tramo = tramoDe(reel);
+  const C = cuentaDe(reel), v = por('videos', reel.videoId, C), cajas = cajasDe(reel), tramo = tramoDe(reel);
   if (!v) throw new Error('El video de fondo ya no está.');
   if (!cajas) throw new Error('El texto no cabe en las zonas de este video. Edita el reel, cambia la fuente o amplía la zona.');
-  const capas = [];
-  for (const k of Texto.enCapas(cajas)) {
+  const capas = [], subs = [];
+  const imagen = async (l) => {
+    const c = new OffscreenCanvas(1080, 1920);
+    Texto.dibujarCajas(c.getContext('2d'), l);
+    return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+  };
+  if (cajas.some((k) => k.sub)) {
+    let vacio = null, n = 0;
+    for (const k of Texto.enTramos(cajas.filter((q) => q.sub), tramo.a, tramo.b)) {
+      const nada = !k.cajas.length, s = { dur: k.hasta - k.desde, n: nada && vacio !== null ? vacio : n++ };
+      if (!nada || vacio === null) s.png = await imagen(k.cajas);
+      if (nada) vacio = s.n;
+      subs.push(s);
+    }
+  }
+  for (const k of Texto.enCapas(cajas.filter((q) => !q.sub))) {
     const hasta = k.hasta === null ? null : k.hasta - tramo.a;
     if (k.desde >= tramo.b || (hasta !== null && hasta <= 0)) continue;
-    const c = new OffscreenCanvas(1080, 1920);
-    Texto.dibujarCajas(c.getContext('2d'), k.cajas);
-    capas.push({ desde: Math.max(0, k.desde - tramo.a), hasta, png: new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()) });
+    capas.push({ desde: Math.max(0, k.desde - tramo.a), hasta, png: await imagen(k.cajas) });
   }
-  const musica = D.audioPropio && { id: D.audioPropio.id, desde: desdeDe(reel) };
-  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, sonido: D.sonido, dur: tramo.dur, inicio: tramo.a, audio: v.audio, musica });
+  const cancion = cancionDe(reel), musica = cancion?.audio && { id: cancion.audio.id, desde: desdeDe(reel), volumen: volumenDe(reel) };
+  return pedir('crearVideo', { id: reel.id, videoId: v.id, capas, subs, sonido: C.sonido || !!reel.hablado, dur: tramo.dur, inicio: tramo.a, audio: v.audio, musica });
 }
-const captionDe = (r) => r.caption ?? Sorteo.armarCaption(por('captions', r.captionId), textoDe(r), D.hashtags);
+const captionDe = (r) => r.caption ?? Sorteo.armarCaption(por('captions', r.captionId, cuentaDe(r)), textoDe(r), cuentaDe(r).hashtags);
 
-// ---------- audio propio ----------
+// ---------- canción de un reel ----------
 const minuto = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-// segundo de la canción donde empieza este reel: el suyo, o el general
-const desdeDe = (r) => (r?.audio && r.audio.id === D.audioPropio?.id ? r.audio.desde : D.audioPropio?.desde || 0);
-async function subirAudio() {
-  const a = await pedir('agregarAudio');
-  if (!a) return;
-  await cambiar(() => { D.audioPropio = a; });
-  elegirFragmento();
-}
-// Con un reel, cambia solo ese y lo muestra sonando. Sin reel, cambia el fragmento de todos.
-function elegirFragmento(reel) {
-  const a = D.audioPropio, v = reel && por('videos', reel.videoId);
-  const largo = v ? tramoDe(reel).dur : Math.max(5, ...D.videos.map((x) => x.dur));
-  const tope = Math.max(0, a.dur - largo);
-  let desde = Math.min(desdeDe(reel), tope), alto = 0;
-  const son = h('audio', { src: `${base}/audios/${a.id}.m4a`, preload: 'auto' });
-  const vid = v && h('video', { src: urlVideo(v.id, 'mp4'), muted: true });
-  const caja = v && escena(reel, { video: false });
-  if (caja) caja.querySelector('img').replaceWith(vid);
-  const marca = h('i'), aguja = h('b'), hora = h('strong');
-  const onda = h('div', { class: 'onda', style: `background-image:url("${base}/audios/${a.id}.png")` }, marca, aguja);
-  const barra = h('input', { type: 'range', min: 0, max: tope, step: 0.1, value: desde, 'aria-label': 'Inicio del fragmento', oninput: () => mover(+barra.value) });
-  const dibujar = () => {
-    marca.style.left = (desde / a.dur) * 100 + '%'; marca.style.width = Math.min(100, (largo / a.dur) * 100) + '%';
-    hora.textContent = `Suena de ${minuto(desde)} a ${minuto(Math.min(a.dur, desde + largo))}`;
-    barra.value = desde;
-  };
-  const parar = () => { cancelAnimationFrame(alto); son.pause(); vid?.pause(); aguja.hidden = true; bOir.textContent = 'Escuchar'; };
-  const paso = () => {
-    aguja.style.left = (son.currentTime / a.dur) * 100 + '%';
-    if (son.currentTime >= desde + largo || son.ended) return parar();
-    alto = requestAnimationFrame(paso);
-  };
-  const oir = async () => {
-    if (!son.paused) return parar();
-    son.currentTime = desde; if (vid) { vid.currentTime = tramoDe(reel).a; vid.play(); }
-    await son.play(); aguja.hidden = false; bOir.textContent = 'Parar'; paso();
-  };
-  const mover = (s) => { const sonaba = !son.paused; parar(); desde = Math.round(Math.min(tope, Math.max(0, s)) * 10) / 10; dibujar(); if (sonaba) seguro(oir)(); };
-  const bOir = boton('Escuchar', seguro(oir), 'p');
-  onda.onclick = (e) => { const r = onda.getBoundingClientRect(); mover(((e.clientX - r.left) / r.width) * a.dur); };
-  const d = h('dialog', { onclose: () => { parar(); d.remove(); } }, h('div', { class: caja ? 'fragmento' : '' }, caja && h('div', {}, caja), h('div', { style: 'width:min(620px,70vw)' },
-    h('h1', {}, reel ? 'Audio de este reel' : 'Parte de la canción'), h('p', { class: 'suave' }, `${a.nombre}. Pulsa sobre la onda o mueve la barra para elegir dónde empieza.`),
-    onda, barra, h('div', { class: 'fila', style: 'margin:8px 0 14px' }, hora),
-    h('div', { class: 'fila' }, bOir, boton('Medio segundo antes', () => mover(desde - 0.5), 'm'), boton('Medio segundo después', () => mover(desde + 0.5), 'm')),
-    h('p', { class: 'suave', style: 'margin-top:16px' }, reel ? 'Solo cambia este reel.' : 'Se usa en todos los reels. En cada uno puedes elegir otra parte desde Crear reels.'),
-    h('div', { class: 'fila' }, boton('Guardar', seguro(async () => { d.close(); await cambiar(() => { if (reel) reel.audio = { id: a.id, desde }; else a.desde = desde; }); }), 'p'),
-      reel?.audio && boton('Usar la parte general', seguro(async () => { d.close(); await cambiar(() => { delete reel.audio; }); })), boton('Cancelar', () => d.close())))));
-  document.body.append(d); d.showModal(); aguja.hidden = true; dibujar();
-}
+const cancionDe = (r) => cuentaDe(r).canciones.find((c) => c.id === r.cancionId) || null;
+// segundo de la canción donde empieza este reel: el suyo, o el general de esa canción
+const desdeDe = (r) => { const c = cancionDe(r); return r.audio && c?.audio && r.audio.id === c.audio.id ? r.audio.desde : c?.desde || 0; };
+const volumenDe = (r) => (r.hablado ? r.volumen ?? 0.15 : 1);
 
 // ---------- videos ----------
 const zonaLista = (v) => v.zonas.ok.length > 0;
@@ -178,40 +150,42 @@ async function importarVideos() {
   const rutas = await pedir('elegirVideos');
   if (!rutas.length) return;
   importando = rutas.map((r) => ({ r, p: 0 })); pintar();
-  const nuevos = [];
+  const nuevos = [], C = D;
   for (const x of [...importando]) {
     try {
-      const v = { ...(await pedir('importar', x.r)), zonas: { ok: [], no: [] } };
-      D.videos.push(v); nuevos.push(v); await guardar();
+      const v = { ...(await pedir('importar', x.r)), temas: [], zonas: { ok: [], no: [] } };
+      C.videos.push(v); nuevos.push(v); await guardar();
     } catch (e) { avisar(`${x.r.split(/[\\/]/).pop()}: ${e.message}`, true); }
     importando = importando.filter((y) => y !== x); pintar();
   }
-  if (nuevos.length) editarZonas(nuevos[0]);
+  if (nuevos.length && C === D) editarZonas(nuevos[0]);
 }
 function vVideos() {
+  const lista = D.videos.filter((v) => !v.hablado);
   return [
     h('div', { class: 'cabeza' }, h('div', {}, h('h1', {}, 'Videos de fondo'),
-      h('p', { class: 'suave' }, 'Sube tus videos sin texto y marca en cada uno dónde se puede escribir.')),
+      h('p', { class: 'suave' }, 'Sube tus videos sin texto, marca en cada uno dónde se puede escribir y, si quieres, a qué temas pertenece.')),
     boton('Agregar videos', seguro(importarVideos), 'p', { disabled: importando.length > 0 })),
     importando.map((x) => h('div', { class: 'panel', style: 'margin-bottom:10px' }, h('div', {}, 'Preparando ' + x.r.split(/[\\/]/).pop()),
       h('div', { class: 'barra', 'data-origen': x.r }, h('i', { style: `width:${x.p * 100}%` })))),
-    !D.videos.length && !importando.length ? h('div', { class: 'vacio' }, h('p', {}, 'Todavía no hay videos.'), boton('Agregar videos', seguro(importarVideos), 'p')) :
-      h('div', { class: 'videos' }, D.videos.map((v) => h('div', { class: 'carta' },
+    !lista.length && !importando.length ? h('div', { class: 'vacio' }, h('p', {}, 'Todavía no hay videos.'), boton('Agregar videos', seguro(importarVideos), 'p')) :
+      h('div', { class: 'videos' }, lista.map((v) => h('div', { class: 'carta' },
         h('div', { class: 'escena' }, h('img', { src: urlVideo(v.id, 'jpg'), alt: v.nombre }), dibujoZonas(v.zonas)),
         h('div', { class: 'cuerpo' }, h('div', { class: 'nombre', title: v.nombre }, v.nombre),
           h('div', { class: zonaLista(v) ? 'ok' : 'mal' }, zonaLista(v) ? 'Zonas listas' : 'Falta marcar zonas'),
+          h('div', { class: 'suave temas', title: verTemas(v) }, verTemas(v)),
           h('div', { class: 'fila' }, boton('Marcar zonas', () => editarZonas(v), 'm ' + (zonaLista(v) ? '' : 'p')),
-            boton('Quitar', seguro(() => quitarVideo(v)), 'm quitar')))))),
+            boton('Temas', () => elegirTemas(v, 'Este video'), 'm'), boton('Quitar', seguro(() => quitarVideo(v)), 'm quitar')))))),
   ];
 }
 async function quitarVideo(v) {
   if (D.reels.some((r) => r.videoId === v.id && ['elegido', 'cola', 'enviando', 'revisar'].includes(r.estado))) throw new Error('Este video está en el calendario. Quita primero esos reels.');
   if (!await confirmar(`¿Quitar "${v.nombre}" de la app? Tu archivo original no se toca.`, 'Quitar')) return;
-  await pedir('borrarVideo', v.id);
   await cambiar(() => {
     D.videos = D.videos.filter((x) => x !== v);
     D.reels = D.reels.filter((r) => r.videoId !== v.id || ['programado', 'publicado'].includes(r.estado));
   });
+  await borrarSiSobra(v.id);
 }
 function dibujoZonas(z, c = h('canvas', { width: 270, height: 480 })) {
   const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
@@ -264,7 +238,7 @@ function editarZonas(v) {
     v.zonas = z; d.close(); await cambiar();
     if (sig) editarZonas(sig);
   };
-  const sig = D.videos.find((x) => x !== v && !zonaLista(x));
+  const sig = D.videos.find((x) => x !== v && !x.hablado && !zonaLista(x));
   const d = h('dialog', { onclose: () => d.remove() }, h('div', { class: 'editor' },
     h('div', {}, h('div', { class: 'escena' }, vid, c)),
     h('div', {}, h('h1', {}, 'Zonas de texto'), h('p', { class: 'suave' }, 'Arrastra sobre el video para dibujar. Un clic sobre una zona la borra.'),
@@ -382,7 +356,7 @@ function vEstilos() {
   const favF = fuentes().filter((f) => D.favFuentes.includes(f.id)), favB = FONDOS.filter((b) => D.favFondos.includes(b.id));
   return [
     h('div', { class: 'cabeza' }, h('div', {}, h('h1', {}, 'Fuentes y fondos'), h('p', { class: 'suave' }, 'Marca con la estrella los que te gustan. Al crear reels, la app alterna solo entre tus favoritos. Sin favoritos, alterna entre todos.')),
-      boton('Agregar fuente propia', seguro(async () => { const f = await pedir('agregarFuente'); if (!f) return; try { await cargarFuente(f); } catch { throw new Error('Ese archivo de fuente no se pudo leer.'); } await cambiar(() => { D.fuentesPropias.push(f); D.favFuentes.push(f.id); }); }))),
+      boton('Agregar fuente propia', seguro(async () => { const f = await pedir('agregarFuente'); if (!f) return; try { await cargarFuente(f); } catch { throw new Error('Ese archivo de fuente no se pudo leer.'); } await cambiar(() => { G.fuentesPropias.push(f); D.favFuentes.push(f.id); }); }))),
     h('h2', {}, 'Fuentes favoritas'), favF.length ? F(favF) : h('p', { class: 'suave' }, 'Ninguna todavía.'),
     h('h2', {}, 'Fondos favoritos'), favB.length ? B(favB) : h('p', { class: 'suave' }, 'Ninguno todavía.'),
     h('h2', {}, 'Fuentes estilo Instagram'), h('p', { class: 'suave' }, 'Son versiones libres muy parecidas. Instagram no permite sacar las suyas de la app.'), F(FUENTES.filter((f) => f.grupo === 'instagram')),
@@ -394,20 +368,20 @@ function vEstilos() {
 // ---------- crear ----------
 let cantidad = 20;
 function crearReels() {
-  const videos = D.videos.filter(zonaLista), falta = [];
+  const fondos = D.videos.filter((v) => !v.hablado), videos = fondos.filter(zonaLista), falta = [];
   if (!videos.length) falta.push('un video con zonas marcadas');
   if (!D.textos.length) falta.push('un texto');
   if (!D.captions.length) falta.push('un caption');
   if (falta.length) throw new Error('Falta ' + falta.join(', ') + '.');
   const memo = new Map();
   const { reels, avisos } = Sorteo.sortear({
-    videos, textos: D.textos, captions: D.captions, cantidad, previos: D.reels,
+    videos, textos: D.textos, captions: D.captions, canciones: D.canciones, cantidad, previos: D.reels.filter((r) => !r.hablado),
     fuentes: (D.favFuentes.length ? D.favFuentes : fuentes().map((f) => f.id)).filter((f) => fuentes().some((x) => x.id === f)),
     fondos: D.favFondos.length ? D.favFondos : FONDOS.map((f) => f.id),
     cabe: (v, t, f) => { const k = v + t.id + f; if (!memo.has(k)) memo.set(k, !!Texto.acomodar(lienzo, t, fuenteDe(f), por('videos', v).zonas)); return memo.get(k); },
   });
   avisosCrear = [...avisos];
-  const sin = D.videos.length - videos.length;
+  const sin = fondos.length - videos.length;
   if (sin) avisosCrear.push(`${sin} videos no se usaron porque les falta marcar zonas.`);
   filtro = 'propuesto';
   return cambiar(() => reels.forEach((r) => D.reels.push({ ...r, id: id(), estado: 'propuesto' })));
@@ -416,8 +390,11 @@ function editarCaption(r) {
   const area = h('textarea', { rows: 18, value: captionDe(r), style: 'width:560px' });
   const largo = h('span', { class: 'suave' });
   const contar = () => { const n = area.value.length + (area.value.match(/\n/g) || []).length; largo.textContent = `${n} de 2200`; largo.className = n > 2200 ? 'mal' : 'suave'; };
-  area.oninput = contar; contar();
-  const d = h('dialog', { onclose: () => d.remove() }, h('h1', {}, 'Caption de este reel'), area, h('div', { class: 'fila fin', style: 'margin-top:12px' }, largo,
+  // las redes con menos espacio reciben el caption recortado: se muestra cómo queda
+  const cortas = [...new Set(destinosDe(r).map((c) => canalDe(c).service))].filter((s) => s !== 'instagram'), vista2 = h('div');
+  const recortes = () => vista2.replaceChildren(...cortas.filter((s) => Redes.ajustar(area.value, s) !== area.value).map((s) => h('details', {}, h('summary', {}, `En ${REDES[s].nombre} sale más corto. Ver cómo queda`), h('p', { class: 't', style: 'white-space:pre-wrap' }, Redes.ajustar(area.value, s)))));
+  area.oninput = () => { contar(); recortes(); }; contar(); recortes();
+  const d = h('dialog', { onclose: () => d.remove() }, h('h1', {}, 'Caption de este reel'), area, vista2, h('div', { class: 'fila fin', style: 'margin-top:12px' }, largo,
     h('div', { class: 'fila' }, boton('Cancelar', () => d.close()), boton('Guardar', seguro(async () => { d.close(); await cambiar(() => { r.caption = area.value.trim(); }); }), 'p'))));
   document.body.append(d); d.showModal();
 }
@@ -438,10 +415,11 @@ function vCrear() {
     !lista.length ? h('div', { class: 'vacio' }, filtro === 'propuesto' ? 'Elige una cantidad y pulsa Crear.' : 'Nada por aquí.') :
       h('div', { class: 'reels' }, lista.map((r) => h('div', { class: 'carta' }, escena(r), h('div', { class: 'cuerpo' },
         h('div', { class: 'fila', style: 'flex-wrap:nowrap' }, sel(r, 'fuente', fuentes()), sel(r, 'fondo', FONDOS)),
+        D.canciones.length > 0 && h('div', { class: 'fila' }, h('select', { 'aria-label': 'Canción', onchange: seguro((e) => cambiar(() => { r.cancionId = e.target.value || null; delete r.audio; })) }, h('option', { value: '', selected: !cancionDe(r) }, 'Sin canción'), D.canciones.map((c) => h('option', { value: c.id, selected: c.id === r.cancionId }, c.nombre)))),
         h('div', { class: 'fila' }, r.estado !== 'elegido' && boton('Elegir', seguro(() => { if (!cajasDe(r)) throw new Error('El texto no cabe. Pulsa Editar para acomodarlo a mano.'); return cambiar(() => { r.estado = 'elegido'; }); }), 'm p'),
           boton('Editar', () => abrirEditor(r), 'm'),
           boton('Caption', () => editarCaption(r), 'm'),
-          D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm'),
+          cancionDe(r)?.audio && boton('Audio', () => elegirFragmento(cancionDe(r), r), 'm'),
           r.estado !== 'descartado' && boton('Descartar', seguro(() => cambiar(() => { r.estado = 'descartado'; delete r.fecha; })), 'm quitar')))))),
   ];
 }
@@ -449,52 +427,104 @@ function vCrear() {
 // ---------- calendario ----------
 const ESTADOS = { elegido: 'Sin enviar', cola: 'Espera turno', enviando: 'Enviando', programado: 'Programado', publicado: 'Publicado', revisar: 'Revisar en Buffer', error: 'Falló' };
 let reparto = null;
+const canalDe = (i) => G.canales.find((c) => c.id === i);
+const nombreCanal = (c) => (c ? `${REDES[c.service].nombre} ${c.name}` : 'Un canal que ya no está en Buffer');
+// dónde se publica un reel: lo elegido en él o lo normal de su cuenta
+const destinosDe = (r) => (r.destinos || cuentaDe(r).destinos).filter(canalDe);
+const esAviso = (c) => c.service === 'instagram' && (c.type === 'profile' || !!G.avisoTelefono[c.id]);
+const todos = () => G.cuentas.flatMap((c) => c.reels);
+// pone el estado general de un reel a partir del de cada red
+function resumir(r) {
+  const e = Datos.estadoDe(r.envios);
+  if (!e) return;
+  const malos = Object.entries(r.envios).filter(([, x]) => x.error).map(([i, x]) => `${nombreCanal(canalDe(i))}: ${x.error}`);
+  if (malos.length) r.error = malos.join('\n'); else delete r.error;
+  r.estado = e; r.metricas = Datos.sumarMetricas(r.envios);
+  if (e === 'elegido') r.envios = {};
+}
 async function sincronizar() {
-  if (!D.canal || !claves.buffer) return 0;
-  const posts = await pedir('publicaciones', D.canal), m = new Map(posts.map((p) => [p.id, p]));
-  for (const r of D.reels) {
-    const p = r.bufferId && m.get(r.bufferId);
-    if (!p) continue;
-    if (p.status === 'sent') r.estado = 'publicado';
-    if (p.status === 'error') { r.estado = 'error'; r.error = p.error?.message || 'Instagram lo rechazó'; }
-    if (p.dueAt) r.fecha = p.dueAt;
-    if (p.externalLink) r.enlace = p.externalLink;
-    if (p.metrics?.length) r.metricas = Object.fromEntries(p.metrics.map((x) => [x.type, x.value]));
+  const llenos = new Map();
+  if (!claves.buffer) return llenos;
+  const reels = todos(), usados = new Set(reels.flatMap((r) => Object.keys(r.envios || {})).filter(canalDe));
+  for (const i of usados) {
+    const posts = await pedir('publicaciones', canalDe(i)), m = new Map(posts.map((p) => [p.id, p]));
+    llenos.set(i, posts.filter((p) => p.status === 'scheduled' || p.status === 'sending').length);
+    for (const r of reels) {
+      const e = r.envios?.[i], p = e?.postId && m.get(e.postId);
+      if (!p) continue;
+      if (p.status === 'sent') { e.estado = 'publicado'; delete e.error; }
+      if (p.status === 'error') { e.estado = 'error'; e.error = p.error?.message || 'La red lo rechazó'; }
+      if (p.dueAt && !Object.values(r.envios).some((x) => x.estado === 'error')) r.fecha = p.dueAt;
+      if (p.externalLink) e.enlace = p.externalLink;
+      if (p.metrics?.length) e.metricas = Object.fromEntries(p.metrics.map((x) => [x.type, x.value]));
+      resumir(r);
+    }
   }
   await guardar();
-  return posts.filter((p) => p.status === 'scheduled' || p.status === 'sending').length;
+  return llenos;
 }
-// Envía a Buffer los que esperan turno, por orden de fecha, hasta llenar los espacios del plan.
+// Envía a Buffer los que esperan turno, de todas las cuentas y por orden de fecha, hasta llenar cada canal.
 async function moverCola() {
-  let llenos = await sincronizar();
-  const limite = D.canal?.limite || 10;
-  for (const r of D.reels.filter((x) => x.estado === 'cola').sort((a, b) => a.fecha.localeCompare(b.fecha))) {
-    if (llenos >= limite) break;
-    if (new Date(r.fecha) < Date.now() + 5 * 6e4) { r.estado = 'elegido'; r.error = 'La fecha ya pasó. Pon otra.'; continue; }
-    r.estado = 'enviando'; delete r.error; await guardar(); pintar();
-    try {
-      await fabricar(r);
-      const post = await pedir('enviar', { id: r.id, canal: D.canal, caption: captionDe(r), fecha: r.fecha, cancion: D.cancion, audioPropio: !!D.audioPropio });
-      r.bufferId = post.id; r.estado = 'programado'; r.caption = captionDe(r); llenos++;
-    } catch (e) {
-      r.estado = e.dudoso ? 'revisar' : 'elegido';
-      r.error = e.dudoso ? 'Se cortó la conexión al programar. Mira en Buffer si quedó antes de enviarlo otra vez.' : e.message;
-      await guardar(); throw e;
+  const llenos = await sincronizar();
+  const espera = (r) => Object.entries(r.envios || {}).filter(([, e]) => e.estado === 'cola');
+  for (const r of todos().filter((x) => espera(x).length).sort((a, b) => a.fecha.localeCompare(b.fecha))) {
+    if (new Date(r.fecha) < Date.now() + 5 * 6e4) { for (const [, e] of espera(r)) Object.assign(e, { estado: 'error', error: 'La fecha ya pasó. Pon otra.' }); resumir(r); continue; }
+    for (const [i, e] of espera(r)) if (!canalDe(i)) Object.assign(e, { estado: 'error', error: 'Conéctalo otra vez en Buffer.' });
+    resumir(r);
+    const turno = espera(r).filter(([i]) => (llenos.get(i) || 0) < (canalDe(i).limite || 10));
+    if (!turno.length) continue;
+    const video = por('videos', r.videoId, cuentaDe(r)), cancion = cancionDe(r);
+    r.estado = 'enviando'; pintar();
+    try { await fabricar(r); } catch (x) {
+      for (const [, e] of turno) Object.assign(e, { estado: 'error', error: x.message });
+      resumir(r); await guardar(); throw x;
     }
-    await guardar(); pintar();
+    let bien = 0, falla = null;
+    for (const [i, e] of turno) {
+      const canal = canalDe(i);
+      e.estado = 'enviando'; delete e.error; r.estado = 'enviando'; await guardar();
+      try {
+        const post = await pedir('enviar', { id: r.id, canal, caption: captionDe(r), fecha: r.fecha, cancion, aviso: esAviso(canal), titulo: nombreDe(r), dur: tramoDe(r).dur || video.dur,
+          volumenCancion: cancion?.audio ? 1 : volumenDe(r) * 100, tablero: G.tableros[i] || canal.tableros?.[0]?.serviceId });
+        e.postId = post.id; e.estado = 'programado'; e.aviso = esAviso(canal); llenos.set(i, (llenos.get(i) || 0) + 1); bien++;
+      } catch (x) {
+        e.estado = x.dudoso ? 'revisar' : 'error'; falla ||= x;
+        e.error = x.dudoso ? 'Se cortó la conexión al programar. Mira en Buffer si quedó antes de enviarlo otra vez.' : x.message;
+      }
+      await guardar();
+    }
+    if (bien) r.caption = captionDe(r);
+    resumir(r); await guardar(); pintar();
+    if (falla && !bien) throw falla; // no se logró nada: mejor parar que repetir el error con los demás
   }
   await guardar();
 }
 const programar = (lista) => trabajando(async () => {
-  if (!claves.buffer || !D.canal) { ir('cuentas'); throw new Error('Primero conecta Buffer e Instagram.'); }
-  const sinFecha = lista.filter((r) => !r.fecha);
-  if (sinFecha.length) throw new Error('Pon fecha y hora antes de programar.');
-  if (lista.some((r) => { const t = captionDe(r); return t.length + (t.match(/\n/g) || []).length > 2200; })) throw new Error('Un caption pasa de 2200 caracteres. Acórtalo primero.');
-  if (!D.cancion && !await confirmar(D.audioPropio ? 'No has elegido la canción de Instagram en Cuentas. Tu audio sonará, pero no saldrá el enlace a la canción. ¿Programar así?' : 'No has elegido tu canción en Cuentas. ¿Programar sin música?', 'Programar así')) return;
-  lista.forEach((r) => { r.estado = 'cola'; });
+  if (!claves.buffer || !G.canales.length) { ir('cuentas'); throw new Error('Primero conecta Buffer y tus redes.'); }
+  if (lista.some((r) => !r.fecha)) throw new Error('Pon fecha y hora antes de programar.');
+  if (lista.some((r) => !destinosDe(r).length)) throw new Error('Elige en qué red se publica cada reel. Lo normal de esta cuenta se marca en Cuentas.');
+  const van = lista.flatMap((r) => destinosDe(r).map((i) => ({ r, c: canalDe(i) })));
+  if (van.some(({ r, c }) => c.service === 'instagram' && Redes.largo(captionDe(r)) > 2200)) throw new Error('Un caption pasa de 2200 caracteres. Acórtalo primero.');
+  if (van.some(({ c }) => c.service === 'pinterest' && !c.tableros?.length)) throw new Error('Tu Pinterest no tiene tableros. Crea uno y pulsa Buscar mis redes en Cuentas.');
+  const nuevos = van.filter(({ r }) => !r.hablado), dudas = [];
+  if (nuevos.some(({ r }) => !cancionDe(r))) dudas.push('Hay reels sin canción.');
+  if (nuevos.some(({ r, c }) => c.service === 'instagram' && !esAviso(c) && cancionDe(r) && !cancionDe(r).instagram)) dudas.push('En Instagram no saldrá el enlace a la canción, porque no está enlazada en Canciones.');
+  if (van.some(({ r, c }) => (c.service !== 'instagram' || esAviso(c)) && cancionDe(r) && !cancionDe(r).audio)) dudas.push('Hay canciones sin archivo: fuera de Instagram, esos videos no llevan música.');
+  if (dudas.length && !await confirmar(dudas.join(' ') + ' ¿Programar así?', 'Programar así')) return;
+  for (const r of lista) {
+    r.destinos = destinosDe(r); r.envios ||= {};
+    for (const i of r.destinos) if (!r.envios[i]) r.envios[i] = { estado: 'cola' };
+    resumir(r);
+  }
   await guardar(); await moverCola();
-  const q = D.reels.filter((r) => r.estado === 'cola').length;
-  avisar(q ? `Listo. ${q} esperan turno y se enviarán cuando Buffer tenga espacio y abras la app.` : 'Listo, quedaron programados en Buffer.');
+  const q = lista.filter((r) => r.estado === 'cola').length, mal = lista.filter((r) => r.error).length;
+  avisar(mal ? 'Algunos no se pudieron programar. Mira el motivo en cada uno.' : q ? `Listo. ${q} esperan turno y se enviarán cuando Buffer tenga espacio y abras la app.` : 'Listo, quedaron programados en Buffer.', mal > 0);
+});
+// vuelve a poner en cola solo las redes donde falló
+const reintentar = seguro(async (r) => {
+  if (!r.fecha || new Date(r.fecha) < Date.now() + 5 * 6e4) throw new Error('Pon una fecha y hora nuevas para lo que falló.');
+  for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'error') r.envios[i] = { estado: 'cola' };
+  resumir(r); await trabajando(moverCola);
 });
 function vCalendario() {
   const manana = new Date(Date.now() + 864e5);
@@ -502,25 +532,43 @@ function vCalendario() {
   const act = D.reels.filter((r) => ['elegido', 'cola', 'enviando', 'programado', 'revisar', 'error'].includes(r.estado)).sort((a, b) => (a.fecha || '9').localeCompare(b.fecha || '9'));
   const pub = D.reels.filter((r) => r.estado === 'publicado').sort((a, b) => b.fecha.localeCompare(a.fecha));
   const listos = act.filter((r) => r.estado === 'elegido');
-  const nombre = (r) => frase(textoDe(r)).replace(/\s+/g, ' ') || 'Reel';
   const campo = (k, tipo, extra) => h('input', { type: tipo, value: reparto[k], oninput: (e) => { reparto[k] = e.target.value; }, ...extra });
-  const evento = (r) => h('div', { class: 'evento' }, escena(r), h('div', {}, h('div', { class: 'nombre' }, nombre(r).slice(0, 90)),
+  const tiene = (r, e) => Object.values(r.envios || {}).some((x) => x.estado === e);
+  // antes de enviar: botones para elegir redes. Después: cómo va cada una
+  const redes = (r) => (r.estado === 'elegido'
+    ? h('div', { class: 'fila redes' }, G.canales.length ? [h('span', { class: 'suave' }, 'Publicar en'), G.canales.map((c) => boton(nombreCanal(c), seguro(() => cambiar(() => {
+      const l = destinosDe(r); r.destinos = l.includes(c.id) ? l.filter((i) => i !== c.id) : [...l, c.id];
+    })), 'm', { 'aria-pressed': String(destinosDe(r).includes(c.id)), disabled: ocupado }))] : boton('Conectar mis redes', () => ir('cuentas'), 'm'))
+    : h('div', { class: 'fila redes' }, Object.entries(r.envios || {}).map(([i, e]) => h('span', { class: 'red ' + (e.error ? 'mal' : ['programado', 'publicado'].includes(e.estado) ? 'ok' : 'suave') }, `${nombreCanal(canalDe(i))}: ${e.aviso && e.estado === 'publicado' ? 'Aviso enviado a tu teléfono' : ESTADOS[e.estado]}`))));
+  const evento = (r) => h('div', { class: 'evento' }, escena(r), h('div', {}, h('div', { class: 'nombre' }, nombreDe(r).slice(0, 90)),
     h('div', { class: 'fila', style: 'margin-top:6px' }, r.estado === 'elegido' || r.estado === 'error'
-      ? h('input', { type: 'datetime-local', 'aria-label': 'Fecha y hora', value: r.fecha ? paraInput(r.fecha) : '', onchange: seguro((e) => cambiar(() => { r.fecha = e.target.value ? new Date(e.target.value).toISOString() : undefined; delete r.error; })) })
+      ? h('input', { type: 'datetime-local', 'aria-label': 'Fecha y hora', value: r.fecha ? paraInput(r.fecha) : '', onchange: seguro((e) => cambiar(() => { r.fecha = e.target.value ? new Date(e.target.value).toISOString() : undefined; if (r.estado === 'elegido') delete r.error; })) })
       : h('span', {}, r.fecha && fechaLarga(r.fecha)), h('span', { class: ['programado', 'publicado'].includes(r.estado) ? 'ok' : ['revisar', 'error'].includes(r.estado) ? 'mal' : 'suave' }, ESTADOS[r.estado])),
-    r.error && h('div', { class: 'mal', style: 'margin-top:5px;font-weight:400' }, r.error),
+    redes(r),
+    r.error && h('div', { class: 'mal', style: 'margin-top:5px;font-weight:400;white-space:pre-wrap' }, r.error),
     r.metricas && h('div', { class: 'suave', style: 'margin-top:5px' }, `${r.metricas.views || 0} vistas · ${r.metricas.reactions || 0} me gusta · ${r.metricas.shares || 0} compartidos · ${r.metricas.saves || 0} guardados · ${Math.round((r.metricas.averageTimeWatched || 0) * 10) / 10} s vistos en promedio`)),
   h('div', { class: 'fila' },
     r.estado === 'elegido' && boton('Programar', () => programar([r]), 'm p', { disabled: ocupado || !r.fecha }),
-    r.estado !== 'publicado' && por('videos', r.videoId) && boton('Guardar en mi Mac', () => trabajando(async () => { await fabricar(r); await pedir('exportar', { id: r.id, nombre: nombre(r), caption: captionDe(r) }); avisar('Video guardado y caption copiado.'); }), 'm', { disabled: ocupado }),
-    ['elegido', 'error'].includes(r.estado) && [boton('Editar', () => abrirEditor(r), 'm'), boton('Caption', () => editarCaption(r), 'm'), D.audioPropio && boton('Audio', () => elegirFragmento(r), 'm')],
-    r.estado === 'programado' && boton('Cancelar', () => trabajando(async () => { if (!await confirmar('¿Quitar este reel de Buffer? No se publicará.', 'Quitar de Buffer')) return; await pedir('cancelar', r.bufferId); delete r.bufferId; r.estado = 'elegido'; await guardar(); }), 'm quitar', { disabled: ocupado }),
-    r.estado === 'revisar' && [boton('Sí quedó en Buffer', seguro(() => cambiar(() => { r.estado = 'publicado'; delete r.error; })), 'm'), boton('No quedó, reintentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.error; })), 'm')],
-    r.estado === 'error' && boton('Volver a intentar', seguro(() => cambiar(() => { r.estado = 'elegido'; delete r.bufferId; delete r.error; delete r.fecha; })), 'm'),
-    ['elegido', 'cola'].includes(r.estado) && boton('Quitar', seguro(() => cambiar(() => { r.estado = r.estado === 'cola' ? 'elegido' : 'propuesto'; })), 'm quitar', { disabled: ocupado })));
+    r.estado !== 'publicado' && por('videos', r.videoId) && boton('Guardar en mi Mac', () => trabajando(async () => { await fabricar(r); await pedir('exportar', { id: r.id, nombre: nombreDe(r), caption: captionDe(r) }); avisar('Video guardado y caption copiado.'); }), 'm', { disabled: ocupado }),
+    ['elegido', 'error'].includes(r.estado) && [boton('Editar', () => abrirEditor(r), 'm'), boton('Caption', () => editarCaption(r), 'm'), cancionDe(r)?.audio && boton('Audio', () => elegirFragmento(cancionDe(r), r), 'm')],
+    tiene(r, 'programado') && boton('Cancelar', () => trabajando(async () => {
+      if (!await confirmar('¿Quitar este reel de Buffer? No se publicará en las redes donde todavía está programado.', 'Quitar de Buffer')) return;
+      for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'programado') { await pedir('cancelar', e.postId); delete r.envios[i]; await guardar(); }
+      for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'cola') delete r.envios[i];
+      if (Object.keys(r.envios).length) resumir(r); else { r.estado = 'elegido'; delete r.error; }
+      await guardar();
+    }), 'm quitar', { disabled: ocupado }),
+    tiene(r, 'revisar') && [boton('Sí quedó en Buffer', seguro(() => cambiar(() => { for (const e of Object.values(r.envios)) if (e.estado === 'revisar') { e.estado = 'publicado'; delete e.error; } resumir(r); })), 'm'),
+      boton('No quedó, reintentar', seguro(() => cambiar(() => { for (const e of Object.values(r.envios)) if (e.estado === 'revisar') Object.assign(e, { estado: 'error', error: 'No quedó en Buffer.' }); resumir(r); })), 'm')],
+    r.estado === 'error' && boton('Volver a intentar', () => reintentar(r), 'm p', { disabled: ocupado }),
+    ['elegido', 'cola'].includes(r.estado) && boton('Quitar', seguro(() => cambiar(() => {
+      if (r.estado === 'elegido') { r.estado = r.hablado ? 'borrador' : 'propuesto'; return; }
+      for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'cola') delete r.envios[i];
+      if (Object.keys(r.envios).length) resumir(r); else r.estado = 'elegido';
+    })), 'm quitar', { disabled: ocupado })));
   return [
-    h('div', { class: 'cabeza' }, h('div', {}, h('h1', {}, 'Calendario'), h('p', { class: 'suave' }, 'Buffer publica aunque tu Mac esté apagada. Guarda hasta ' + (D.canal?.limite || 10) + ' reels a la vez. Los demás esperan turno y se envían al abrir la app.')),
-      boton(ocupado ? 'Trabajando...' : 'Actualizar', () => trabajando(moverCola), '', { disabled: ocupado || !D.canal })),
+    h('div', { class: 'cabeza' }, h('div', {}, h('h1', {}, 'Calendario'), h('p', { class: 'suave' }, `Buffer publica aunque tu Mac esté apagada. Guarda hasta ${Math.min(...G.canales.map((c) => c.limite || 10), 5000) % 5000 || 10} publicaciones por red a la vez. Las demás esperan turno y se envían al abrir la app.`)),
+      h('button', { class: 'b', type: 'button', onclick: () => trabajando(moverCola), disabled: ocupado || !G.canales.length }, ocupado ? ['Trabajando ', h('span', { class: 'progreso' })] : 'Actualizar')),
     listos.length > 0 && h('div', { class: 'panel fila', style: 'margin-bottom:18px' }, 'Repartir desde', campo('desde', 'date'), 'cada', campo('cada', 'number', { min: 1, max: 30, style: 'width:62px' }), 'días a las', campo('hora', 'time'),
       boton('Poner fechas', seguro(() => cambiar(() => {
         const sin = listos.filter((r) => !r.fecha || new Date(r.fecha) < Date.now());
@@ -535,7 +583,7 @@ function vCalendario() {
 
 // ---------- ideas ----------
 function vIdeas() {
-  const medidos = D.reels.filter((r) => r.metricas?.views > 0).length;
+  const C = D, medidos = D.reels.filter((r) => r.metricas?.views > 0).length;
   const nuevas = D.ideas.filter((i) => !i.voto).reverse(), votadas = D.ideas.filter((i) => i.voto).reverse();
   const votar = (i, v) => {
     const motivo = h('input', { placeholder: v > 0 ? 'Ej: suena a mí' : 'Ej: muy dramático', style: 'width:380px' });
@@ -561,12 +609,13 @@ function vIdeas() {
     document.body.append(d); d.showModal();
   };
   return [
-    h('h1', {}, 'Ideas'), h('p', { class: 'suave' }, 'La IA propone textos y captions según lo que ya usas, lo que te gusta y lo que publicas.'),
+    h('h1', {}, 'Ideas'), h('p', { class: 'suave' }, `Para ${D.nombre}. La IA propone textos y captions según la descripción de esta cuenta, lo que te gusta y lo que publicas.`),
+    !D.perfil && h('div', { class: 'aviso' }, 'Esta cuenta no tiene descripción, y las ideas salen genéricas. ', boton('Escribirla', () => ir('cuentas'), 'm')),
     h('div', { class: 'panel fila', style: 'margin-bottom:14px' }, 'Tema', campoTema(temaIdea, { placeholder: 'Opcional', oninput: (e) => { temaIdea = e.target.value; } }),
       boton(ocupado ? 'Pensando...' : 'Pedir 6 ideas', () => trabajando(async () => {
         if (!claves.gemini) { ir('cuentas'); throw new Error('Primero pon tu clave de Gemini.'); }
-        const l = await pedir('sugerir', { perfil: D.perfil, tema: temaIdea.trim(), cantidad: 6, textos: D.textos, captions: D.captions, ideas: D.ideas, reels: D.reels });
-        l.forEach((x) => D.ideas.push({ ...x, id: id() })); await guardar();
+        const l = await pedir('sugerir', { perfil: D.perfil, tema: temaIdea.trim(), cantidad: 6, textos: D.textos, captions: D.captions, ideas: D.ideas, reels: D.reels.filter((r) => !r.hablado).map(({ diseno, ...r }) => r) });
+        l.forEach((x) => C.ideas.push({ ...x, id: id() })); await guardar();
       }), 'p', { disabled: ocupado })),
     h('p', { class: 'suave' }, medidos >= 20 ? `Ya usa los resultados de ${medidos} reels publicados.` : `Por ahora se guía por tus gustos. Empezará a usar vistas, compartidos y guardados cuando haya 20 reels medidos (van ${medidos}).`),
     h('div', { class: 'lista' }, nuevas.map((i) => h('div', { class: 'item' }, h('div', {}, h('strong', { class: 't' }, i.texto), h('div', { class: 't suave', style: 'margin-top:6px' }, i.caption), i.porQue && h('div', { style: 'margin-top:6px;font-size:13px' }, i.porQue)),
@@ -577,6 +626,13 @@ function vIdeas() {
 }
 
 // ---------- cuentas ----------
+async function traerCanales() {
+  G.canales = await pedir('canales');
+  for (const c of G.cuentas) if (G.canales.length) c.destinos = c.destinos.filter(canalDe);
+  // si solo hay una cuenta y un canal no hay nada que preguntar
+  if (G.cuentas.length === 1 && G.canales.length === 1) D.destinos = [G.canales[0].id];
+  await guardar();
+}
 function vCuentas() {
   const enlace = (t, k) => boton(t, seguro(() => pedir('abrir', k)), 'm');
   const clave = (n, tras) => {
@@ -586,46 +642,47 @@ function vCuentas() {
       await pedir('guardarClave', n, i.value); claves[n] = true; i.value = ''; await tras?.();
     }), 'p', { disabled: ocupado }));
   };
-  const quitar = (n) => boton('Desconectar', seguro(async () => { if (!await confirmar('¿Borrar esta clave de la computadora?', 'Borrar clave')) return; await pedir('guardarClave', n, ''); claves[n] = false; if (n === 'buffer') { D.canal = null; D.cancion = null; verCanales = null; } await cambiar(); }), 'm quitar');
+  const quitar = (n) => boton('Desconectar', seguro(async () => { if (!await confirmar('¿Borrar esta clave de la computadora?', 'Borrar clave')) return; await pedir('guardarClave', n, ''); claves[n] = false; await cambiar(); }), 'm quitar');
   const traer = async () => {
-    verCanales = await pedir('canales');
-    if (!verCanales.length) avisar('Buffer está conectado, pero no tiene ningún Instagram. Agrégalo en Buffer y pulsa Buscar mi Instagram.', true);
-    if (verCanales.length === 1) { D.canal = verCanales[0]; await guardar(); }
+    await traerCanales();
+    if (!G.canales.length) avisar('Buffer está conectado, pero no tiene ninguna red. Agrégala en Buffer y pulsa Buscar mis redes.', true);
   };
-  const buscar = h('input', { placeholder: 'Nombre de la canción y artista', style: 'width:320px', 'aria-label': 'Buscar canción' });
-  const buscarYa = () => trabajando(async () => {
-    const q = buscar.value.trim(); if (!q) throw new Error('Escribe el nombre de la canción.');
-    verCanciones = await pedir('buscarCancion', D.canal.id, q);
-  });
-  buscar.onkeydown = (e) => { if (e.key === 'Enter') buscarYa(); };
+  const usaIG = G.canales.filter((c) => c.service === 'instagram' && D.destinos.includes(c.id));
+  const canalFila = (c) => h('div', { class: 'item' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: D.destinos.includes(c.id), onchange: seguro((e) => cambiar(() => { D.destinos = e.target.checked ? [...D.destinos, c.id] : D.destinos.filter((i) => i !== c.id); })) }),
+    h('span', {}, h('strong', {}, nombreCanal(c)), (c.isDisconnected || c.isLocked) && h('span', { class: 'mal' }, ' Buffer perdió la conexión. Vuelve a conectarla en Buffer.'))),
+  c.service === 'pinterest' && c.tableros?.length > 0 && h('select', { 'aria-label': 'Tablero', onchange: seguro((e) => cambiar(() => { G.tableros[c.id] = e.target.value; })) }, c.tableros.map((t) => h('option', { value: t.serviceId, selected: t.serviceId === (G.tableros[c.id] || c.tableros[0].serviceId) }, t.name))));
+  const modo = (c) => { const op = (valor, titulo, ...detalle) => h('label', { class: 'opcion' }, h('input', { type: 'radio', name: 'modo' + c.id, checked: !!G.avisoTelefono[c.id] === valor, onchange: seguro(() => cambiar(() => { G.avisoTelefono[c.id] = valor; })) }), h('div', {}, h('strong', {}, titulo), detalle));
+    return h('div', { style: 'margin-top:14px' }, h('strong', {}, `La canción en ${c.name}`),
+      c.type === 'profile' ? h('div', { class: 'aviso' }, 'Este Instagram es personal, así que Buffer solo puede avisarte al teléfono. Cámbialo a cuenta profesional para que publique solo.') : [
+        op(false, 'Buffer publica solo', h('div', { class: 'suave' }, 'Pone la canción que enlaces en Canciones. Para eso, este Instagram tiene que estar unido a Facebook en Buffer.')),
+        op(true, 'Buffer me avisa y la canción la pongo yo', h('div', { class: 'suave' }, 'No necesita Facebook. A la hora elegida, la app de Buffer te avisa en el teléfono con el video y el nombre de la canción. Abres Instagram desde ahí, agregas la canción y publicas.'),
+          G.avisoTelefono[c.id] && !c.hasActiveMemberDevice && h('div', { class: 'mal' }, 'Buffer todavía no tiene tu teléfono. Instala su app, entra con tu cuenta, acepta las notificaciones y pulsa Buscar mis redes.'))],
+      !esAviso(c) && h('details', {}, h('summary', {}, 'Cómo unir este Instagram a Facebook'), h('ol', {},
+        h('li', {}, 'Crea una página de Facebook, si no tienes. Cada Instagram necesita su propia página. ', enlace('Crear página', 'facebookPagina')),
+        h('li', {}, 'En Facebook, pulsa tu foto arriba a la derecha, elige "Ver todos los perfiles" y entra a esa página.'),
+        h('li', {}, 'Abre las cuentas vinculadas, pulsa "Conectar cuenta" y entra con este Instagram. ', enlace('Abrir vinculadas', 'facebookInstagram')),
+        h('li', {}, 'En Buffer, abre los canales, pulsa los tres puntos de este Instagram y elige "Link Account to Facebook". No borres el canal. ', enlace('Abrir canales', 'bufferCanales')),
+        h('li', {}, 'Entra con el Facebook que administra la página y deja marcados todos los permisos y todas las páginas.'),
+        h('li', {}, 'Vuelve aquí, entra a Canciones y pulsa "Enlazar con Instagram".')))); };
   return [
     h('h1', {}, 'Cuentas'), h('p', { class: 'suave' }, 'Tus claves quedan cifradas en esta computadora. No se suben a ningún otro lugar.'),
-    h('div', { class: 'panel' }, h('h2', { style: 'margin-top:0' }, '1. Buffer e Instagram'),
-      claves.buffer ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Buffer conectado'), quitar('buffer')) : [h('ol', {},
+    h('div', { class: 'panel' }, h('div', { class: 'fila fin' }, h('h2', { style: 'margin:0' }, 'Cuenta de trabajo'), boton('Agregar otra cuenta', nuevaCuenta, 'm')),
+      h('p', { class: 'suave', style: 'margin-top:8px' }, 'Usa una por cada público. Cada una guarda por separado sus videos, textos, captions, canciones, ideas y calendario. Se cambia arriba a la izquierda.'),
+      h('div', { class: 'fila' }, h('label', { class: 'campo', style: 'margin:0' }, 'Nombre', h('input', { value: D.nombre, style: 'width:320px', onchange: seguro((e) => cambiar(() => { D.nombre = e.target.value.trim() || D.nombre; })) })), G.cuentas.length > 1 && boton('Borrar esta cuenta', seguro(quitarCuenta), 'm quitar')),
+      h('label', { class: 'campo', style: 'margin:16px 0 0' }, 'Cuéntale a la IA quién eres en esta cuenta y a quién le hablas', h('textarea', { rows: 4, value: D.perfil, onchange: seguro(async (e) => { D.perfil = e.target.value.trim(); await guardar(); avisar('Guardado.'); }) }))),
+    h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '1. Buffer y tus redes'),
+      claves.buffer ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Buffer conectado'), boton('Buscar mis redes', () => trabajando(traer), 'm', { disabled: ocupado }), enlace('Abrir canales en Buffer', 'bufferCanales'), quitar('buffer')) : [h('ol', {},
         h('li', {}, 'Crea una cuenta gratis en Buffer. ', enlace('Abrir Buffer', 'buffer')),
-        h('li', {}, 'Agrega tu Instagram profesional. Cuando pregunte cómo conectar, elige ', h('strong', {}, 'Facebook'), ', no "Instagram". Así podrás usar tu canción. ', enlace('Abrir canales', 'bufferCanales')),
+        h('li', {}, 'Agrega ahí tus redes: Instagram, TikTok, YouTube, Facebook y las que uses. ', enlace('Abrir canales', 'bufferCanales')),
         h('li', {}, 'Crea una clave de API con todos los permisos marcados, cópiala y pégala aquí. ', enlace('Abrir claves', 'bufferClave'))), clave('buffer', traer)],
-      claves.buffer && h('div', { style: 'margin-top:14px' }, D.canal ? h('p', {}, 'Instagram: ', h('strong', {}, '@' + D.canal.name)) : null,
-        D.canal?.type === 'profile' && h('div', { class: 'aviso' }, 'Tu Instagram es personal. Buffer solo podrá avisarte al teléfono. Cámbialo a cuenta profesional en Instagram para que publique solo.'),
-        (D.canal?.isDisconnected || D.canal?.isLocked) && h('div', { class: 'aviso' }, 'Buffer perdió la conexión con tu Instagram. Vuelve a conectarlo en Buffer.'),
-        h('div', { class: 'fila' }, boton('Buscar mi Instagram', () => trabajando(traer), 'm', { disabled: ocupado }), enlace('Abrir canales en Buffer', 'bufferCanales')),
-        verCanales?.length > 1 && h('div', { class: 'fila', style: 'margin-top:10px' }, verCanales.map((c) => boton('@' + c.name, seguro(() => cambiar(() => { D.canal = c; D.cancion = null; })), 'm', { 'aria-pressed': String(D.canal?.id === c.id) }))))),
-    h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '2. Tu canción'),
-      h('p', { class: 'suave' }, 'Se agrega desde la biblioteca de Instagram, para que la gente la encuentre y la guarde en Spotify.'),
-      D.cancion && h('p', {}, h('strong', {}, D.cancion.title), ' de ' + (D.cancion.displayArtist || D.cancion.creatorUsername || ''), ' ', boton('Quitar', seguro(() => cambiar(() => { D.cancion = null; })), 'm quitar')),
-      D.canal ? h('div', { class: 'fila' }, buscar, boton('Buscar', buscarYa, '', { disabled: ocupado })) : h('p', {}, 'Conecta primero tu Instagram.'),
-      verCanciones && !verCanciones.facebook && h('div', { class: 'aviso', style: 'margin-top:12px' }, 'Tu Instagram está conectado a Buffer sin Facebook, por eso no puedo ver las canciones. En Buffer, vuelve a conectar el canal y elige la opción de Facebook. ', enlace('Abrir canales en Buffer', 'bufferCanales')),
-      verCanciones?.facebook && h('div', { class: 'lista', style: 'margin-top:12px' }, verCanciones.canciones.length ? verCanciones.canciones.slice(0, 15).map((c) => h('div', { class: 'item' }, h('div', {}, h('strong', {}, c.title), h('div', { class: 'suave' }, `${c.displayArtist || '@' + (c.creatorUsername || '')} · ${c.type === 'music' ? 'Canción oficial' : 'Audio original, sin botón de Spotify'}`)),
-        boton('Usar esta', seguro(() => cambiar(() => { D.cancion = c; verCanciones = null; })), 'm p'))) : h('p', {}, 'No salió ninguna. Prueba solo con el nombre de la canción o solo con el artista.')),
-      h('h2', {}, 'Parte que suena'),
-      h('p', { class: 'suave' }, 'Instagram no deja elegir desde aquí qué parte de la canción suena. Sube el archivo de tu canción y elige tú el fragmento: ese es el que se oye, y la canción de Instagram queda sin volumen, solo para el enlace.'),
-      D.audioPropio ? h('div', { class: 'fila' }, h('strong', {}, D.audioPropio.nombre), h('span', { class: 'suave' }, 'empieza en ' + minuto(D.audioPropio.desde)), boton('Elegir la parte', () => elegirFragmento(), 'm p'), boton('Cambiar archivo', seguro(subirAudio), 'm'),
-        boton('Quitar', seguro(() => cambiar(() => { D.audioPropio = null; })), 'm quitar')) : boton('Subir audio de mi computadora', seguro(subirAudio)),
-      h('label', { class: 'check', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: D.sonido, onchange: seguro((e) => cambiar(() => { D.sonido = e.target.checked; })) }), 'Mantener también el sonido original del video')),
-    h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '3. Ideas con Gemini'),
+      claves.buffer && [h('h2', {}, `Dónde publica ${D.nombre}`), h('p', { class: 'suave' }, 'Marca las redes normales de esta cuenta. En el Calendario puedes cambiarlas en cada reel. El plan gratis de Buffer permite 3 redes en total, contando cada Instagram por separado.'),
+        G.canales.length ? h('div', { class: 'lista' }, G.canales.map(canalFila)) : h('p', {}, 'Todavía no hay redes. Agrégalas en Buffer y pulsa Buscar mis redes.'), usaIG.map(modo)]),
+    h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '2. Ideas con Gemini'),
       claves.gemini ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Gemini conectado'), quitar('gemini')) : [h('ol', {}, h('li', {}, 'Entra con tu cuenta de Google y crea una clave gratis. ', enlace('Abrir Gemini', 'gemini')), h('li', {}, 'Cópiala y pégala aquí.')), clave('gemini')],
-      h('label', { class: 'campo', style: 'margin:16px 0 0' }, 'Cuéntale a la IA quién eres y a quién le hablas', h('textarea', { rows: 4, value: D.perfil, onchange: seguro(async (e) => { D.perfil = e.target.value.trim(); await guardar(); avisar('Guardado.'); }) })),
-      h('p', { class: 'suave', style: 'margin:10px 0 0;font-size:13px' }, 'Al pedir ideas se envían a Gemini este perfil, tus textos, captions, votos y resultados. Nunca tus videos.')),
+      h('p', { class: 'suave', style: 'margin:10px 0 0;font-size:13px' }, 'Al pedir ideas se envían a Gemini la descripción de la cuenta, tus textos, captions, votos y resultados. Nunca tus videos.')),
+    h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '3. Subtítulos con Whisper'),
+      claves.whisper ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Whisper conectado'), quitar('whisper')) : [h('ol', {}, h('li', {}, 'Whisper se usa gratis a través de Groq. Crea una cuenta, pulsa "Create API Key" y ponle cualquier nombre. ', enlace('Abrir Groq', 'whisper')), h('li', {}, 'Copia la clave y pégala aquí.')), clave('whisper')],
+      h('p', { class: 'suave', style: 'margin:10px 0 0;font-size:13px' }, 'Solo se envía el audio del video, no la imagen. El plan gratis alcanza para unas 2 horas de audio al día.')),
   ];
 }
 
@@ -647,11 +704,14 @@ const buscarActualizacion = seguro(async () => {
 });
 
 // ---------- navegación ----------
-const VISTAS = { videos: ['Videos', vVideos], textos: ['Textos', vTextos], captions: ['Captions', vCaptions], estilos: ['Fuentes y fondos', vEstilos], crear: ['Crear reels', vCrear], calendario: ['Calendario', vCalendario], ideas: ['Ideas', vIdeas], cuentas: ['Cuentas', vCuentas], editor: ['Editor', () => [editor.raiz]] };
+const VISTAS = { videos: ['Videos', vVideos], textos: ['Textos', vTextos], captions: ['Captions', vCaptions], canciones: ['Canciones', () => vCanciones()], estilos: ['Fuentes y fondos', vEstilos], crear: ['Crear reels', vCrear], subtitulos: ['Subtítulos', () => vSubtitulos()], calendario: ['Calendario', vCalendario], ideas: ['Ideas', vIdeas], cuentas: ['Cuentas', vCuentas], editor: ['Editor', () => [editor.raiz]] };
 function ir(v) { if (vista === 'editor' && v !== 'editor') cerrarEditor(); vista = v; pintar(); $('#vista').scrollTop = 0; }
+const vistaEditor = () => vista === 'editor';
+// al cambiar de cuenta no debe quedar en pantalla nada de la anterior
+function reiniciarPantallas() { filtro = 'propuesto'; avisosCrear = []; temaIdea = ''; borradorTexto = null; borradorCaption = null; reparto = null; }
 function pintar() {
-  const n = { videos: D.videos.length, textos: D.textos.length, captions: D.captions.length, crear: D.reels.filter((r) => r.estado === 'propuesto').length, calendario: D.reels.filter((r) => ['elegido', 'cola', 'programado', 'revisar', 'error'].includes(r.estado)).length };
-  $('#menu').replaceChildren(h('strong', {}, 'Estudio Reels'), ...Object.entries(VISTAS).filter(([k]) => k !== 'editor').flatMap(([k, [t]]) => [k === 'crear' || k === 'ideas' ? h('hr') : null,
+  const n = { canciones: D.canciones.length, subtitulos: D.reels.filter((r) => r.estado === 'borrador').length, videos: D.videos.filter((v) => !v.hablado).length, textos: D.textos.length, captions: D.captions.length, crear: D.reels.filter((r) => r.estado === 'propuesto').length, calendario: D.reels.filter((r) => ['elegido', 'cola', 'programado', 'revisar', 'error'].includes(r.estado)).length };
+  $('#menu').replaceChildren(h('strong', {}, 'Estudio Reels'), h('label', { class: 'cuenta' }, 'Cuenta', h('select', { onchange: (e) => { if (e.target.value) return usarCuenta(e.target.value); pintar(); nuevaCuenta(); } }, G.cuentas.map((c) => h('option', { value: c.id, selected: c === D }, c.nombre)), h('option', { value: '' }, 'Agregar otra cuenta...'))), ...Object.entries(VISTAS).filter(([k]) => k !== 'editor').flatMap(([k, [t]]) => [k === 'crear' || k === 'ideas' ? h('hr') : null,
     h('button', { type: 'button', 'aria-current': k === (vista === 'editor' ? editor.volver : vista) ? 'page' : null, onclick: () => ir(k) }, t, n[k] ? h('span', {}, String(n[k])) : null)]).filter(Boolean),
     h('button', { type: 'button', class: 'actualizar', title: `Versión ${version}`, onclick: buscarActualizacion }, bajando === null ? 'Actualizar' : 'Actualizando', h('span', {}, bajando !== null ? Math.round(bajando * 100) + '%' : versionNueva ? 'Hay nueva' : version)));
   const y = $('#vista').scrollTop;
@@ -661,19 +721,24 @@ function pintar() {
 }
 puente.alAvanzar(({ origen, p }) => {
   if (origen === 'actualizacion') { bajando = p; const s = document.querySelector('.actualizar span'); if (s) s.textContent = Math.round(p * 100) + '%'; return; }
+  for (const s of document.querySelectorAll('.progreso')) s.textContent = Math.round(p * 100) + '%';
   const x = importando.find((i) => i.r === origen); if (x) x.p = p;
   const b = [...document.querySelectorAll('.barra')].find((e) => e.dataset.origen === origen); if (b) b.firstChild.style.width = p * 100 + '%';
 });
 (async () => {
   const r = await pedir('leer');
-  base = r.base; claves = r.claves; version = r.version; D = { ...VACIO, ...r.datos };
+  base = r.base; claves = r.claves; version = r.version;
+  G = Datos.migrar(r.datos, id); D = G.cuentas.find((c) => c.id === G.activa);
   // si la app se cerró a mitad de un envío no sabemos si llegó: que ella lo confirme
-  D.reels.filter((x) => x.estado === 'enviando').forEach((x) => { x.estado = 'revisar'; x.error = 'La app se cerró mientras lo enviaba. Mira en Buffer si quedó.'; });
+  for (const x of todos()) {
+    for (const e of Object.values(x.envios || {})) if (e.estado === 'enviando') Object.assign(e, { estado: 'revisar', error: 'La app se cerró mientras lo enviaba. Mira en Buffer si quedó.' });
+    resumir(x);
+  }
   await Promise.all(fuentes().map((f) => cargarFuente(f).catch(() => avisar(`No se pudo cargar la fuente ${f.nombre}.`, true))));
   pintar();
   window.listo = true;
-  const revisar = () => { if (!ocupado && vista !== 'editor' && D.canal && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
+  const revisar = () => { if (!ocupado && vista !== 'editor' && G.canales.length && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
   pedir('buscarActualizacion').then((x) => { if (x.hay) { versionNueva = x.version; if (!document.querySelector('dialog') && vista !== 'editor') pintar(); } }).catch(() => {});
-  if (D.canal && claves.buffer) revisar();
+  if (claves.buffer) traerCanales().then(() => { if (!document.querySelector('dialog') && vista !== 'editor') pintar(); }).catch(() => {}).then(revisar);
   setInterval(revisar, 30 * 6e4);
 })().catch((e) => avisar(e.message, true));

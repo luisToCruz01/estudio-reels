@@ -1,6 +1,6 @@
 # Estudio Reels
 
-App para Mac que convierte tus videos, textos y captions en reels listos, y los programa en Instagram.
+App para Mac que convierte tus videos, textos y captions en reels listos, y los programa en Instagram, TikTok, YouTube, Facebook y otras redes.
 
 ## Instalar
 
@@ -16,22 +16,29 @@ App para Mac que convierte tus videos, textos y captions en reels listos, y los 
 
 Todo se hace en la sección **Cuentas** de la app.
 
-1. **Buffer.** Crea una cuenta gratis y agrega tu Instagram profesional. Al conectarlo elige la opción de **Facebook**: es la que permite usar canciones de Instagram.
+1. **Buffer.** Crea una cuenta gratis y agrega tus redes. El plan gratis permite 3 en total. Para que Buffer ponga la canción de Instagram, ese Instagram tiene que estar unido a **Facebook** (los pasos están en la app). Si no quieres usar Facebook, elige "Buffer me avisa": te llega un aviso al teléfono y agregas la canción tú.
 2. **Clave de Buffer.** Créala con todos los permisos marcados y pégala en la app.
-3. **Tu canción.** Búscala por nombre y elige la que dice "Canción oficial". Para decidir qué parte suena, sube también el archivo de la canción y elige el fragmento: se oye el tuyo y la de Instagram queda sin volumen, solo para el enlace.
-4. **Gemini.** Crea una clave gratis con tu cuenta de Google y pégala.
+3. **Dónde publica cada cuenta.** Marca las redes normales de cada cuenta de trabajo.
+4. **Gemini**, para las ideas. Crea una clave gratis con tu cuenta de Google y pégala.
+5. **Whisper**, para los subtítulos. Se usa gratis con una cuenta de Groq.
 
 Tus claves quedan cifradas en tu computadora.
+
+## Varias cuentas
+
+Arriba a la izquierda eliges en qué cuenta trabajas. Cada una tiene sus propios videos, textos, captions, canciones, ideas, descripción para la IA y calendario.
 
 ## Usarla
 
 1. **Videos:** súbelos sin texto y marca en verde dónde se puede escribir y en rojo dónde no.
 2. **Textos y Captions:** ponles un tema. La app solo combina los del mismo tema.
-3. **Fuentes y fondos:** marca tus favoritos con la estrella.
-4. **Crear reels:** elige cuántos quieres y quédate con los que te gusten.
-5. **Editar:** en cada reel puedes mover, girar y agrandar los textos, cambiarles la letra y los colores, decidir cuándo aparecen y recortar el video.
-6. **Calendario:** pon fecha y hora, y pulsa Programar.
-7. **Ideas:** pide sugerencias y dile qué te gustó y qué no.
+3. **Canciones:** sube todas las que quieras, elige qué parte suena y ponles temas. Los videos también pueden llevar temas. La app las alterna y combina solo lo que va junto.
+4. **Fuentes y fondos:** marca tus favoritos con la estrella.
+5. **Crear reels:** elige cuántos quieres y quédate con los que te gusten.
+6. **Editar:** en cada reel puedes mover, girar y agrandar los textos, cambiarles la letra y los colores, decidir cuándo aparecen y recortar el video.
+7. **Subtítulos:** sube un video donde hablas. Whisper escribe lo que dices y tú corriges el texto y el estilo.
+8. **Calendario:** pon fecha y hora, elige en qué redes y cuentas sale cada reel, y pulsa Programar.
+9. **Ideas:** pide sugerencias y dile qué te gustó y qué no.
 
 ## Actualizar
 

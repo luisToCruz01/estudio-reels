@@ -192,6 +192,19 @@
     return capas;
   }
 
-  const api = { AN, AL, BASE, acomodar, dibujar, deGrupos, dibujarCajas, medirCaja, estiloDe, enCapas, visible, cruza };
+  /** Para muchos textos seguidos (subtítulos): qué se ve en cada tramo, sin huecos ni encimados. */
+  function enTramos(cajas, inicio, fin) {
+    const l = cajas.filter((c) => c.t.trim());
+    const cortes = [...new Set([inicio, fin, ...l.flatMap((c) => [c.desde, c.hasta ?? fin])].filter((t) => t >= inicio && t <= fin))].sort((a, b) => a - b);
+    const tramos = [];
+    for (let i = 0; i < cortes.length - 1; i++) {
+      const visibles = l.filter((c) => visible(c, cortes[i])), u = tramos[tramos.length - 1];
+      if (u && u.cajas.length === visibles.length && u.cajas.every((c, k) => c === visibles[k])) u.hasta = cortes[i + 1];
+      else tramos.push({ desde: cortes[i], hasta: cortes[i + 1], cajas: visibles });
+    }
+    return tramos;
+  }
+
+  const api = { AN, AL, BASE, acomodar, dibujar, deGrupos, dibujarCajas, medirCaja, estiloDe, enCapas, enTramos, visible, cruza };
   if (typeof module !== 'undefined') module.exports = api; else raiz.Texto = api;
 })(this);

@@ -1,4 +1,4 @@
-/* global Texto, h, boton, por, fuentes, fuenteDe, fondoDe, cajasDe, urlVideo, guardar, seguro, avisar, confirmar, pintar, elegirFragmento, desdeDe, base, FONDOS, D, id, lienzo, ir, vista:writable */
+/* global Texto, h, boton, por, fuentes, fuenteDe, fondoDe, cajasDe, urlVideo, guardar, seguro, avisar, confirmar, pintar, elegirFragmento, desdeDe, cancionDe, volumenDe, cajasSubs, POR_SUB, base, FONDOS, D, id, lienzo, ir, vista:writable */
 // Editor visual de un reel. Cada cambio se guarda solo; se puede deshacer y rehacer.
 let editor = null, conSonido = true;
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -28,7 +28,16 @@ function abrirEditor(reel) {
   const fin = () => Math.min(v.dur, d.fin ?? v.dur);
 
   // ---------- guardar, deshacer y rehacer ----------
+  // los subtítulos comparten estilo y lugar: lo que cambia en uno cambia en todos
+  let juntos = true;
+  function igualarSubs() {
+    const q = actual();
+    if (!juntos || !q?.sub) return;
+    const { id: _, t: _t, desde: _d, hasta: _h, ...estilo } = q;
+    for (const o of d.cajas) if (o.sub && o !== q) Object.assign(o, estilo);
+  }
   function anotar() {
+    igualarSubs();
     const s = JSON.stringify(d);
     if (s === historia[paso]) return;
     historia.splice(paso + 1); historia.push(s); if (historia.length > 100) historia.shift();
@@ -132,11 +141,12 @@ function abrirEditor(reel) {
 
   // ---------- reproducción ----------
   // suena lo mismo que llevará el reel: el fragmento de la canción y, si se eligió, el sonido del video
-  const son = D.audioPropio ? h('audio', { src: `${base}/audios/${D.audioPropio.id}.m4a`, preload: 'auto' }) : null;
-  const hayAudio = !!son || (D.sonido && v.audio);
+  const cancion = cancionDe(reel), voz = D.sonido || reel.hablado;
+  const son = cancion?.audio ? h('audio', { src: `${base}/audios/${cancion.audio.id}.m4a`, preload: 'auto', volume: volumenDe(reel) }) : null;
+  const hayAudio = !!son || (voz && v.audio);
   const lugar = () => desdeDe(reel) + Math.max(0, vid.currentTime - d.inicio);
   function sonar() {
-    vid.muted = !(conSonido && D.sonido);
+    vid.muted = !(conSonido && voz);
     if (!son) return;
     if (vid.paused || !conSonido) return son.pause();
     const t = lugar();
@@ -157,10 +167,11 @@ function abrirEditor(reel) {
   vid.onseeked = vid.onloadeddata = () => { dibujar(); aguja(); };
 
   // ---------- línea de tiempo ----------
-  const lineas = h('div', { class: 'pistas' }), palo = h('b', { class: 'palo' }), reloj = h('span', { class: 'suave' });
+  const largas = reel.hablado && v.dur > 30, dentro = h('div', { class: 'dentro', style: largas ? `width:${Math.round(v.dur * 26)}px` : '' }), lineas = h('div', { class: 'pistas' }, dentro), palo = h('b', { class: 'palo' }), reloj = h('span', { class: 'suave' });
   const regla = h('input', { type: 'range', min: 0, max: v.dur, step: 0.01, value: 0, 'aria-label': 'Momento del video', oninput: () => { pausar(); vid.currentTime = +regla.value; } });
   function aguja() {
     const t = vid.currentTime; regla.value = t; palo.style.left = (t / v.dur) * 100 + '%';
+    if (largas) { const p = (t / v.dur) * dentro.clientWidth; if (p < lineas.scrollLeft || p > lineas.scrollLeft + lineas.clientWidth - 40) lineas.scrollLeft = p - 60; }
     reloj.textContent = `${redondo(Math.max(0, t - d.inicio)).toFixed(1)} de ${redondo(fin() - d.inicio).toFixed(1)} s`;
   }
   function pista(nombre, a, b, clase, alCambiar, alTocar) {
@@ -184,10 +195,13 @@ function abrirEditor(reel) {
     return h('div', { class: 'pista' }, barra);
   }
   function pintarPistas() {
-    lineas.replaceChildren(
+    const barra = (q) => pista(q.t.replace(/\s+/g, ' ').slice(0, 60) || 'Texto vacío', Math.min(q.desde, v.dur - 0.1), Math.min(v.dur, q.hasta ?? v.dur), q.id === sel ? 'activa' : '',
+      (a, b) => { q.desde = a < 0.05 ? 0 : a; q.hasta = b >= v.dur - 0.05 ? null : b; }, () => { sel = q.id; pintarPanel(); dibujar(); });
+    // todos los subtítulos van en una sola pista
+    const subs = d.cajas.filter((q) => q.sub).map((q) => barra(q).firstChild);
+    dentro.replaceChildren(...[
       pista('Video', d.inicio, fin(), 'video', (a, b) => { d.inicio = a; d.fin = b >= v.dur - 0.05 ? null : b; }),
-      ...d.cajas.map((q) => pista(q.t.replace(/\s+/g, ' ').slice(0, 60) || 'Texto vacío', Math.min(q.desde, v.dur - 0.1), Math.min(v.dur, q.hasta ?? v.dur), q.id === sel ? 'activa' : '',
-        (a, b) => { q.desde = a < 0.05 ? 0 : a; q.hasta = b >= v.dur - 0.05 ? null : b; }, () => { sel = q.id; pintarPanel(); dibujar(); })), palo);
+      subs.length ? h('div', { class: 'pista subs' }, subs) : null, ...d.cajas.filter((q) => !q.sub).map(barra), palo].filter(Boolean));
   }
 
   // ---------- panel de propiedades ----------
@@ -211,19 +225,36 @@ function abrirEditor(reel) {
   }
   const opcion = (texto, activo, f) => boton(texto, () => { f(); anotar(); todo(); }, 'm', { 'aria-pressed': String(!!activo) });
   function mover(q, a) { const i = d.cajas.indexOf(q), j = a === 'frente' ? d.cajas.length - 1 : 0; d.cajas.splice(i, 1); d.cajas.splice(j, 0, q); }
-  function duplicar() { const q = actual(); if (!q) return; const n = { ...structuredClone(q), id: id(), x: limitar(q.x + 40, 0, 1080), y: limitar(q.y + 60, 0, 1920) }; d.cajas.push(n); sel = n.id; anotar(); todo(); }
+  function duplicar() { const q = actual(); if (!q) return; const n = { ...structuredClone(q), id: id(), sub: undefined, x: limitar(q.x + 40, 0, 1080), y: limitar(q.y + 60, 0, 1920) }; d.cajas.push(n); sel = n.id; anotar(); todo(); }
   function eliminar() { const q = actual(); if (!q) return; d.cajas = d.cajas.filter((o) => o !== q); sel = null; anotar(); todo(); }
   function agregar() { const n = nueva({ desde: 0 }); d.cajas.push(n); sel = n.id; pausar(); anotar(); todo(); enfocarTexto(); }
+
+  const irA = (o) => { pausar(); vid.currentTime = Math.min(o.desde + 0.01, v.dur); };
+  function panelSubs() {
+    const subs = d.cajas.filter((o) => o.sub).sort((a, b) => a.desde - b.desde);
+    if (!subs.length) return h('p', {}, 'Este video no tiene subtítulos. Créalos desde la sección Subtítulos.');
+    const cuantas = h('select', { 'aria-label': 'Palabras por subtítulo', onchange: seguro(async (e) => {
+      const n = +e.target.value;
+      if (!v.palabras?.length || !await confirmar('Se vuelven a dividir a partir de lo que escribió Whisper, y se pierden tus correcciones de texto. El estilo se conserva. ¿Seguir?', 'Dividir otra vez')) return pintarPanel();
+      reel.diseno = structuredClone(d);
+      d.cajas = [...d.cajas.filter((o) => !o.sub), ...cajasSubs(reel, v.palabras, n)]; sel = null; anotar(); todo();
+    }) }, h('option', { value: '', selected: true, disabled: true }, 'Cambiar'), POR_SUB.map(([n, t]) => h('option', { value: n }, t)));
+    return h('div', { class: 'grupo' }, h('strong', {}, `Subtítulos (${subs.length})`), h('p', { class: 'suave', style: 'margin:0' }, 'Corrige aquí lo que Whisper oyó mal. "Estilo" cambia letra, color y lugar de todos.'),
+      h('div', { class: 'fila' }, boton('Estilo', () => { const o = subs.find((k) => Texto.visible(k, vid.currentTime)) || subs[0]; sel = o.id; if (!Texto.visible(o, vid.currentTime)) irA(o); todo(); }, 'm p'), h('label', { class: 'check' }, 'Dividir en', cuantas)),
+      h('div', { class: 'subs-lista' }, subs.map((o) => h('div', { class: 'sub' }, h('button', { type: 'button', class: 'b m', title: 'Ir a este momento', onclick: () => irA(o) }, `${Math.floor(o.desde / 60)}:${(o.desde % 60).toFixed(1).padStart(4, '0')}`),
+        h('input', { value: o.t, 'aria-label': 'Subtítulo', onfocus: () => irA(o), oninput: (e) => { o.t = e.target.value; dibujar(); }, onchange: () => { anotar(); pintarPistas(); aguja(); } }),
+        h('button', { type: 'button', class: 'b m quitar', title: 'Eliminar', 'aria-label': 'Eliminar subtítulo', onclick: () => { d.cajas = d.cajas.filter((k) => k !== o); anotar(); todo(); } }, '×')))));
+  }
 
   function pintarPanel() {
     const arriba = panel.scrollTop, q = actual(); refrescos = [];
     if (!q) {
       panel.replaceChildren(h('h2', {}, 'Textos'), h('p', { class: 'suave' }, 'Pulsa un texto en el video para cambiarlo. Arrástralo para moverlo.'),
-        h('div', { class: 'lista' }, d.cajas.map((o) => h('button', { type: 'button', class: 'b fila-texto', onclick: () => { sel = o.id; pausar(); if (!Texto.visible(o, vid.currentTime)) vid.currentTime = Math.max(o.desde, d.inicio); todo(); } }, o.t.replace(/\s+/g, ' ').slice(0, 70) || 'Texto vacío'))),
+        h('div', { class: 'lista' }, d.cajas.filter((o) => !o.sub).map((o) => h('button', { type: 'button', class: 'b fila-texto', onclick: () => { sel = o.id; pausar(); if (!Texto.visible(o, vid.currentTime)) vid.currentTime = Math.max(o.desde, d.inicio); todo(); } }, o.t.replace(/\s+/g, ' ').slice(0, 70) || 'Texto vacío'))),
         h('div', { class: 'fila', style: 'margin:14px 0 22px' }, boton('Agregar texto', agregar, 'p')),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: zonas, onchange: (e) => { zonas = e.target.checked; dibujar(); } }), 'Ver zonas permitidas y prohibidas'),
-        h('h2', {}, 'Otras opciones'), h('div', { class: 'fila' }, D.audioPropio && boton('Audio de este reel', () => { pausar(); elegirFragmento(reel); }, 'm'),
-          boton('Volver al diseño automático', seguro(async () => {
+        reel.hablado ? panelSubs() : h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: zonas, onchange: (e) => { zonas = e.target.checked; dibujar(); } }), 'Ver zonas permitidas y prohibidas'),
+        h('h2', {}, 'Otras opciones'), h('div', { class: 'fila' }, cancion?.audio && boton('Audio de este reel', () => { pausar(); elegirFragmento(cancion, reel); }, 'm'),
+          !reel.hablado && boton('Volver al diseño automático', seguro(async () => {
             if (!por('textos', reel.textoId)) throw new Error('El texto original ya no está en tu lista.');
             if (!await confirmar('¿Quitar todos los cambios de este editor? Puedes deshacerlo mientras sigas aquí.', 'Volver al automático')) return;
             delete reel.diseno; d = inicial(); sel = null; anotar(); todo();
@@ -236,6 +267,7 @@ function abrirEditor(reel) {
     panel.replaceChildren(...[
       h('div', { class: 'fila fin' }, h('h2', { style: 'margin:0' }, 'Texto'), boton('Cerrar', () => { sel = null; todo(); }, 'm')),
       area,
+      q.sub && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: juntos, onchange: (e) => { juntos = e.target.checked; if (juntos) { anotar(); todo(); } } }), 'Cambiar todos los subtítulos a la vez'),
       h('div', { class: 'fila' }, boton('Duplicar', duplicar, 'm'), boton('Eliminar', eliminar, 'm quitar')),
       h('div', { class: 'grupo' }, h('strong', {}, 'Fuente'), h('div', { class: 'fuentes' }, [...favoritas, ...resto].map((f) =>
         h('button', { type: 'button', style: `font-family:"${f.id}"`, title: f.nombre, 'aria-pressed': String(f.id === q.fuente), onclick: () => { q.fuente = f.id; q.espacio = f.espacio || 0; anotar(); todo(); } }, f.nombre)))),
@@ -252,7 +284,7 @@ function abrirEditor(reel) {
       h('div', { class: 'grupo' }, h('strong', {}, 'Posición'), h('div', { class: 'fila' }, boton('Centrar', () => { q.x = 540; anotar(); todo(); }, 'm'),
         [['Arriba', 0.09], ['Medio', 0.5], ['Abajo', 0.78]].map(([n, p]) => boton(n, () => { const m = Texto.medirCaja(lienzo, q); q.y = 1920 * p + (p < 0.5 ? m.h / 2 : p > 0.5 ? -m.h / 2 : 0); anotar(); todo(); }, 'm')),
         d.cajas.length > 1 && [boton('Traer al frente', () => { mover(q, 'frente'); anotar(); todo(); }, 'm'), boton('Enviar atrás', () => { mover(q, 'atras'); anotar(); todo(); }, 'm')])),
-      d.cajas.length > 1 ? h('div', { class: 'grupo' }, boton('Usar este estilo en todos los textos', () => {
+      d.cajas.length > 1 && !q.sub ? h('div', { class: 'grupo' }, boton('Usar este estilo en todos los textos', () => {
         for (const o of d.cajas) for (const k of ['fuente', 'espacio', 'inter', 'alinea', 'mayus', 'color', 'caja', 'cajaOp', 'radio', 'sombra', 'contorno', 'grosor', 'op']) o[k] = q[k];
         anotar(); todo(); avisar('Estilo copiado a los demás textos.');
       }, 'm')) : null].filter(Boolean));
@@ -261,7 +293,7 @@ function abrirEditor(reel) {
 
   // ---------- armado ----------
   const nombreSonido = () => (!hayAudio ? 'Sin audio' : conSonido ? 'Sonido: sí' : 'Sonido: no');
-  const bSonido = boton(nombreSonido(), () => { conSonido = !conSonido; bSonido.textContent = nombreSonido(); sonar(); }, 'm', { disabled: !hayAudio, title: hayAudio ? '' : 'Sube tu canción en Cuentas para que el reel lleve audio' });
+  const bSonido = boton(nombreSonido(), () => { conSonido = !conSonido; bSonido.textContent = nombreSonido(); sonar(); }, 'm', { disabled: !hayAudio, title: hayAudio ? '' : 'Elige una canción para que el reel lleve audio' });
   const bPlay = boton('Reproducir', reproducir, 'm'), bAtras = boton('Deshacer', () => saltar(-1), 'm'), bAdelante = boton('Rehacer', () => saltar(1), 'm');
   function botones() { bAtras.disabled = paso === 0; bAdelante.disabled = paso === historia.length - 1; }
   const salir = () => ir(editor.volver);
