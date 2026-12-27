@@ -89,7 +89,7 @@ function buscarEnInstagram(cancion) {
   const buscar = seguro(async () => {
     if (!q.value.trim()) throw new Error('Escribe el nombre de la canción.');
     res.replaceChildren('Buscando...');
-    let r; try { r = await pedir('buscarCancion', canal.id, q.value.trim()); } catch (e) { res.replaceChildren(); throw e; }
+    let r; try { r = await pedir('buscarCancion', canal, q.value.trim()); } catch (e) { res.replaceChildren(); throw e; }
     if (!r.facebook) return res.replaceChildren(h('div', { class: 'aviso' }, `@${canal.name} está en Buffer sin Facebook y por eso Instagram no muestra sus canciones. En Cuentas están los pasos, y también la opción de que Buffer te avise al teléfono para ponerla tú.`));
     res.replaceChildren(...(r.canciones.length ? r.canciones.slice(0, 20).map((c) => h('div', { class: 'item' }, h('div', {}, h('strong', {}, c.title), h('div', { class: 'suave' }, `${c.displayArtist || '@' + (c.creatorUsername || '')} · ${c.type === 'music' ? 'Canción oficial' : 'Audio original, sin botón de Spotify'}`)),
       boton('Usar esta', seguro(async () => { d.close(); await cambiar(() => { if (cancion) cancion.instagram = c; else sumarCancion(C, { id: id(), nombre: c.title, temas: [], desde: 0, audio: null, instagram: c }); }); }), 'm p'))) : [h('p', {}, 'No salió ninguna. Prueba solo con el nombre de la canción o solo con el artista.')]));

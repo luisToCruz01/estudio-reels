@@ -3,7 +3,7 @@ const { FUENTES, FONDOS } = Estilos;
 const $ = (s) => document.querySelector(s);
 const { REDES } = Redes;
 // G: todo lo guardado. D: la cuenta de trabajo elegida.
-let G = Datos.migrar(null, () => crypto.randomUUID()), D = G.cuentas[0], base = '', claves = {}, vista = 'videos', filtro = 'propuesto', temaIdea = '', importando = [], ocupado = false;
+let G = Datos.migrar(null, () => crypto.randomUUID()), D = G.cuentas[0], base = '', claves = { buffers: [] }, vista = 'videos', filtro = 'propuesto', temaIdea = '', importando = [], ocupado = false;
 let avisosCrear = [];
 const lienzo = document.createElement('canvas').getContext('2d');
 
@@ -444,10 +444,13 @@ function resumir(r) {
 }
 async function sincronizar() {
   const llenos = new Map();
-  if (!claves.buffer) return llenos;
+  if (!claves.buffers.length) return llenos;
   const reels = todos(), usados = new Set(reels.flatMap((r) => Object.keys(r.envios || {})).filter(canalDe));
   for (const i of usados) {
-    const posts = await pedir('publicaciones', canalDe(i)), m = new Map(posts.map((p) => [p.id, p]));
+    let posts;
+    // si una cuenta de Buffer falla, las demás siguen; sin saber cuántos tiene en cola no se le envía nada
+    try { posts = await pedir('publicaciones', canalDe(i)); } catch (e) { llenos.set(i, Infinity); avisar(`${nombreCanal(canalDe(i))}: ${e.message}`, true); continue; }
+    const m = new Map(posts.map((p) => [p.id, p]));
     llenos.set(i, posts.filter((p) => p.status === 'scheduled' || p.status === 'sending').length);
     for (const r of reels) {
       const e = r.envios?.[i], p = e?.postId && m.get(e.postId);
@@ -500,7 +503,7 @@ async function moverCola() {
   await guardar();
 }
 const programar = (lista) => trabajando(async () => {
-  if (!claves.buffer || !G.canales.length) { ir('cuentas'); throw new Error('Primero conecta Buffer y tus redes.'); }
+  if (!claves.buffers.length || !G.canales.length) { ir('cuentas'); throw new Error('Primero conecta Buffer y tus redes.'); }
   if (lista.some((r) => !r.fecha)) throw new Error('Pon fecha y hora antes de programar.');
   if (lista.some((r) => !destinosDe(r).length)) throw new Error('Elige en qué red se publica cada reel. Lo normal de esta cuenta se marca en Cuentas.');
   const van = lista.flatMap((r) => destinosDe(r).map((i) => ({ r, c: canalDe(i) })));
@@ -553,7 +556,7 @@ function vCalendario() {
     ['elegido', 'error'].includes(r.estado) && [boton('Editar', () => abrirEditor(r), 'm'), boton('Caption', () => editarCaption(r), 'm'), cancionDe(r)?.audio && boton('Audio', () => elegirFragmento(cancionDe(r), r), 'm')],
     tiene(r, 'programado') && boton('Cancelar', () => trabajando(async () => {
       if (!await confirmar('¿Quitar este reel de Buffer? No se publicará en las redes donde todavía está programado.', 'Quitar de Buffer')) return;
-      for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'programado') { await pedir('cancelar', e.postId); delete r.envios[i]; await guardar(); }
+      for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'programado') { await pedir('cancelar', e.postId, canalDe(i)?.buffer); delete r.envios[i]; await guardar(); }
       for (const [i, e] of Object.entries(r.envios)) if (e.estado === 'cola') delete r.envios[i];
       if (Object.keys(r.envios).length) resumir(r); else { r.estado = 'elegido'; delete r.error; }
       await guardar();
@@ -627,19 +630,45 @@ function vIdeas() {
 
 // ---------- cuentas ----------
 async function traerCanales() {
-  G.canales = await pedir('canales');
+  let falla = null; const l = [];
+  for (const b of claves.buffers) {
+    try { l.push(...await pedir('canales', b)); } catch (e) { falla ||= e; l.push(...G.canales.filter((c) => (c.buffer || 'buffer') === b)); }
+  }
+  G.canales = l.filter((c, i) => l.findIndex((x) => x.id === c.id) === i);
   for (const c of G.cuentas) if (G.canales.length) c.destinos = c.destinos.filter(canalDe);
   // si solo hay una cuenta y un canal no hay nada que preguntar
   if (G.cuentas.length === 1 && G.canales.length === 1) D.destinos = [G.canales[0].id];
   await guardar();
+  if (falla) throw falla;
+}
+const nombreBuffer = (b) => (claves.buffers.length > 1 ? `Buffer ${claves.buffers.indexOf(b) + 1}` : 'Buffer');
+async function conectarBuffer(valor) {
+  const b = claves.buffers.length ? 'buffer-' + Math.random().toString(36).slice(2, 8) : 'buffer';
+  await pedir('guardarClave', b, valor);
+  let nuevos;
+  try {
+    nuevos = await pedir('canales', b);
+    if (nuevos.some((c) => G.canales.some((x) => x.id === c.id && claves.buffers.includes(x.buffer || 'buffer')))) throw new Error('Esa clave es de una cuenta de Buffer que ya está conectada. Cierra sesión en Buffer, entra con la otra cuenta y crea su clave.');
+  } catch (e) { await pedir('guardarClave', b, ''); throw e; }
+  claves.buffers.push(b); await traerCanales();
+  avisar(nuevos.length ? `Conectada, con ${nuevos.map(nombreCanal).join(', ')}.` : 'Conectada, pero todavía no tiene redes. Agrégalas en Buffer y pulsa Buscar mis redes.', !nuevos.length);
+}
+async function quitarBuffer(b) {
+  if (todos().some((r) => Object.entries(r.envios || {}).some(([i, e]) => ['cola', 'enviando', 'programado', 'revisar'].includes(e.estado) && (canalDe(i)?.buffer || 'buffer') === b))) throw new Error('Esta cuenta de Buffer tiene reels en el calendario. Cancélalos primero.');
+  if (!await confirmar(`¿Desconectar ${nombreBuffer(b)} de esta computadora? Tu cuenta de Buffer no se borra.`, 'Desconectar')) return;
+  await pedir('guardarClave', b, ''); claves.buffers = claves.buffers.filter((x) => x !== b);
+  G.canales = G.canales.filter((c) => (c.buffer || 'buffer') !== b);
+  for (const c of G.cuentas) c.destinos = c.destinos.filter(canalDe);
+  await cambiar();
 }
 function vCuentas() {
   const enlace = (t, k) => boton(t, seguro(() => pedir('abrir', k)), 'm');
-  const clave = (n, tras) => {
+  const clave = (n, guardarla) => {
     const i = h('input', { type: 'password', placeholder: 'Pega la clave aquí', autocomplete: 'off', style: 'width:320px', 'aria-label': 'Clave de ' + n });
     return h('div', { class: 'fila' }, i, boton('Conectar', () => trabajando(async () => {
       if (!i.value.trim()) throw new Error('Pega la clave primero.');
-      await pedir('guardarClave', n, i.value); claves[n] = true; i.value = ''; await tras?.();
+      if (guardarla) await guardarla(i.value); else { await pedir('guardarClave', n, i.value); claves[n] = true; }
+      i.value = '';
     }), 'p', { disabled: ocupado }));
   };
   const quitar = (n) => boton('Desconectar', seguro(async () => { if (!await confirmar('¿Borrar esta clave de la computadora?', 'Borrar clave')) return; await pedir('guardarClave', n, ''); claves[n] = false; await cambiar(); }), 'm quitar');
@@ -649,7 +678,7 @@ function vCuentas() {
   };
   const usaIG = G.canales.filter((c) => c.service === 'instagram' && D.destinos.includes(c.id));
   const canalFila = (c) => h('div', { class: 'item' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: D.destinos.includes(c.id), onchange: seguro((e) => cambiar(() => { D.destinos = e.target.checked ? [...D.destinos, c.id] : D.destinos.filter((i) => i !== c.id); })) }),
-    h('span', {}, h('strong', {}, nombreCanal(c)), (c.isDisconnected || c.isLocked) && h('span', { class: 'mal' }, ' Buffer perdió la conexión. Vuelve a conectarla en Buffer.'))),
+    h('span', {}, h('strong', {}, nombreCanal(c)), claves.buffers.length > 1 && h('span', { class: 'suave' }, ' en ' + nombreBuffer(c.buffer || 'buffer')), (c.isDisconnected || c.isLocked) && h('span', { class: 'mal' }, ' Buffer perdió la conexión. Vuelve a conectarla en Buffer.'))),
   c.service === 'pinterest' && c.tableros?.length > 0 && h('select', { 'aria-label': 'Tablero', onchange: seguro((e) => cambiar(() => { G.tableros[c.id] = e.target.value; })) }, c.tableros.map((t) => h('option', { value: t.serviceId, selected: t.serviceId === (G.tableros[c.id] || c.tableros[0].serviceId) }, t.name))));
   const modo = (c) => { const op = (valor, titulo, ...detalle) => h('label', { class: 'opcion' }, h('input', { type: 'radio', name: 'modo' + c.id, checked: !!G.avisoTelefono[c.id] === valor, onchange: seguro(() => cambiar(() => { G.avisoTelefono[c.id] = valor; })) }), h('div', {}, h('strong', {}, titulo), detalle));
     return h('div', { style: 'margin-top:14px' }, h('strong', {}, `La canción en ${c.name}`),
@@ -671,11 +700,17 @@ function vCuentas() {
       h('div', { class: 'fila' }, h('label', { class: 'campo', style: 'margin:0' }, 'Nombre', h('input', { value: D.nombre, style: 'width:320px', onchange: seguro((e) => cambiar(() => { D.nombre = e.target.value.trim() || D.nombre; })) })), G.cuentas.length > 1 && boton('Borrar esta cuenta', seguro(quitarCuenta), 'm quitar')),
       h('label', { class: 'campo', style: 'margin:16px 0 0' }, 'Cuéntale a la IA quién eres en esta cuenta y a quién le hablas', h('textarea', { rows: 4, value: D.perfil, onchange: seguro(async (e) => { D.perfil = e.target.value.trim(); await guardar(); avisar('Guardado.'); }) }))),
     h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '1. Buffer y tus redes'),
-      claves.buffer ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Buffer conectado'), boton('Buscar mis redes', () => trabajando(traer), 'm', { disabled: ocupado }), enlace('Abrir canales en Buffer', 'bufferCanales'), quitar('buffer')) : [h('ol', {},
+      claves.buffers.length ? [h('div', { class: 'lista' }, claves.buffers.map((b) => { const l = G.canales.filter((c) => (c.buffer || 'buffer') === b); return h('div', { class: 'item' }, h('div', {}, h('span', { class: 'ok' }, nombreBuffer(b) + ' conectado'), h('div', { class: 'suave' }, l.length ? l.map(nombreCanal).join(', ') : 'Sin redes todavía')), boton('Desconectar', seguro(() => quitarBuffer(b)), 'm quitar', { disabled: ocupado })); })),
+        h('div', { class: 'fila', style: 'margin-top:12px' }, boton('Buscar mis redes', () => trabajando(traer), 'm', { disabled: ocupado }), enlace('Abrir canales en Buffer', 'bufferCanales')),
+        h('details', {}, h('summary', {}, 'Agregar otra cuenta de Buffer'), h('ol', {},
+          h('li', {}, 'Abre Buffer en una ventana privada del navegador, o cierra la sesión que tengas, para no mezclar las cuentas.'),
+          h('li', {}, 'Entra o crea la otra cuenta con un correo distinto y agrega ahí sus redes. ', enlace('Abrir Buffer', 'buffer')),
+          h('li', {}, 'En esa misma ventana crea su clave de API con todos los permisos, cópiala y pégala aquí.'),
+          h('li', {}, 'No conectes la misma red en dos cuentas de Buffer.')), clave('buffer', conectarBuffer))] : [h('ol', {},
         h('li', {}, 'Crea una cuenta gratis en Buffer. ', enlace('Abrir Buffer', 'buffer')),
         h('li', {}, 'Agrega ahí tus redes: Instagram, TikTok, YouTube, Facebook y las que uses. ', enlace('Abrir canales', 'bufferCanales')),
-        h('li', {}, 'Crea una clave de API con todos los permisos marcados, cópiala y pégala aquí. ', enlace('Abrir claves', 'bufferClave'))), clave('buffer', traer)],
-      claves.buffer && [h('h2', {}, `Dónde publica ${D.nombre}`), h('p', { class: 'suave' }, 'Marca las redes normales de esta cuenta. En el Calendario puedes cambiarlas en cada reel. El plan gratis de Buffer permite 3 redes en total, contando cada Instagram por separado.'),
+        h('li', {}, 'Crea una clave de API con todos los permisos marcados, cópiala y pégala aquí. ', enlace('Abrir claves', 'bufferClave'))), clave('buffer', conectarBuffer)],
+      claves.buffers.length > 0 && [h('h2', {}, `Dónde publica ${D.nombre}`), h('p', { class: 'suave' }, 'Marca las redes normales de esta cuenta. En el Calendario puedes cambiarlas en cada reel. Cada cuenta gratis de Buffer admite 3 redes, contando cada Instagram por separado.'),
         G.canales.length ? h('div', { class: 'lista' }, G.canales.map(canalFila)) : h('p', {}, 'Todavía no hay redes. Agrégalas en Buffer y pulsa Buscar mis redes.'), usaIG.map(modo)]),
     h('div', { class: 'panel', style: 'margin-top:16px' }, h('h2', { style: 'margin-top:0' }, '2. Ideas con Gemini'),
       claves.gemini ? h('div', { class: 'fila' }, h('span', { class: 'ok' }, 'Gemini conectado'), quitar('gemini')) : [h('ol', {}, h('li', {}, 'Entra con tu cuenta de Google y crea una clave gratis. ', enlace('Abrir Gemini', 'gemini')), h('li', {}, 'Cópiala y pégala aquí.')), clave('gemini')],
@@ -737,8 +772,8 @@ puente.alAvanzar(({ origen, p }) => {
   await Promise.all(fuentes().map((f) => cargarFuente(f).catch(() => avisar(`No se pudo cargar la fuente ${f.nombre}.`, true))));
   pintar();
   window.listo = true;
-  const revisar = () => { if (!ocupado && vista !== 'editor' && G.canales.length && claves.buffer && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
+  const revisar = () => { if (!ocupado && vista !== 'editor' && G.canales.length && claves.buffers.length && !document.querySelector('dialog') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) trabajando(moverCola); };
   pedir('buscarActualizacion').then((x) => { if (x.hay) { versionNueva = x.version; if (!document.querySelector('dialog') && vista !== 'editor') pintar(); } }).catch(() => {});
-  if (claves.buffer) traerCanales().then(() => { if (!document.querySelector('dialog') && vista !== 'editor') pintar(); }).catch(() => {}).then(revisar);
-  setInterval(revisar, 30 * 6e4);
+  if (claves.buffers.length) traerCanales().then(() => { if (!document.querySelector('dialog') && vista !== 'editor') pintar(); }).catch(() => {}).then(revisar);
+  setInterval(revisar, 60 * 6e4); // Buffer gratis: 1000 peticiones al mes por red
 })().catch((e) => avisar(e.message, true));

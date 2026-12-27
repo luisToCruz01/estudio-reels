@@ -16,7 +16,7 @@ App para Mac que convierte tus videos, textos y captions en reels listos, y los 
 
 Todo se hace en la sección **Cuentas** de la app.
 
-1. **Buffer.** Crea una cuenta gratis y agrega tus redes. El plan gratis permite 3 en total. Para que Buffer ponga la canción de Instagram, ese Instagram tiene que estar unido a **Facebook** (los pasos están en la app). Si no quieres usar Facebook, elige "Buffer me avisa": te llega un aviso al teléfono y agregas la canción tú.
+1. **Buffer.** Crea una cuenta gratis y agrega tus redes. El plan gratis permite 3 por cuenta de Buffer, y la app admite varias cuentas de Buffer a la vez. Para que Buffer ponga la canción de Instagram, ese Instagram tiene que estar unido a **Facebook** (los pasos están en la app). Si no quieres usar Facebook, elige "Buffer me avisa": te llega un aviso al teléfono y agregas la canción tú.
 2. **Clave de Buffer.** Créala con todos los permisos marcados y pégala en la app.
 3. **Dónde publica cada cuenta.** Marca las redes normales de cada cuenta de trabajo.
 4. **Gemini**, para las ideas. Crea una clave gratis con tu cuenta de Google y pégala.

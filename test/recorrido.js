@@ -76,16 +76,18 @@ module.exports = async ({ app, ventana, acciones }) => {
       if (String(u).includes('uploads.')) return r({ id: 'as' }, 201);
       const { query, variables: x } = JSON.parse(o.body);
       if (query.includes('account {')) return r({ data: { account: { organizations: [{ id: 'o', limits: { scheduledPosts: 10 } }] } } });
+      if (query.includes('channels(') && o.headers.Authorization.endsWith('segunda')) return r({ data: { channels: [{ id: 'yt', name: 'tres', service: 'youtube', type: 'channel' }] } });
       if (query.includes('channels(')) return r({ data: { channels: [{ id: 'ig', name: 'una', service: 'instagram', type: 'business' }, { id: 'tt', name: 'dos', service: 'tiktok', type: 'account' }, { id: 'wa', name: 'no', service: 'whatsapp', type: 'account' }] } });
       if (query.includes('createPost')) {
         if (x.i.channelId === 'tt' && fallar) return r({ data: { createPost: { __typename: 'X', message: 'rechazado' } } });
+        assert.equal(o.headers.Authorization.endsWith('segunda'), x.i.channelId === 'yt', 'clave de otra cuenta');
         pedidos.push(x.i); const id = 'p' + pedidos.length; (posts[x.i.channelId] ||= []).push({ id, status: 'scheduled', dueAt: x.i.dueAt }); return r({ data: { createPost: { post: { id } } } });
       }
       if (query.includes('deletePost')) return r({ data: { deletePost: { __typename: 'DeletePostSuccess' } } });
       return r({ data: { posts: { edges: (posts[x.c[0]] || []).map((node) => ({ node })), pageInfo: {} } } });
     };
     await acciones.guardarClave('buffer', 'clave-prueba');
-    await js(`(async () => { claves.buffer = true; await traerCanales(); confirmar = async () => true; ir('cuentas'); })()`);
+    await js(`(async () => { claves.buffers = ['buffer']; await traerCanales(); confirmar = async () => true; ir('cuentas'); })()`);
     assert.deepEqual(await js('G.canales.map((c) => c.service)'), ['instagram', 'tiktok']);
     await js(`(async () => { D.destinos = ['ig', 'tt']; G.avisoTelefono = { ig: true }; const r = D.reels[0]; r.estado = 'elegido'; r.fecha = new Date(Date.now() + 864e5).toISOString(); ir('calendario'); await programar([r]); })()`);
     assert.deepEqual(await js('[D.reels[0].estado, D.reels[0].envios.ig.estado, D.reels[0].envios.tt.estado]'), ['error', 'programado', 'error']);
@@ -96,6 +98,15 @@ module.exports = async ({ app, ventana, acciones }) => {
     assert.deepEqual(await js('[D.nombre, D.reels.length, D.videos.length, G.cuentas[0].reels[0].estado, G.cuentas[0].reels[0].error === undefined]'), ['Otra', 0, 0, 'programado', true]);
     assert.deepEqual(pedidos.map((x) => x.channelId), ['ig', 'tt']);
     for (const v of ['videos', 'canciones', 'crear', 'subtitulos', 'calendario', 'ideas', 'cuentas']) assert.equal(await js(`ir('${v}'); /undefined|NaN|\bnull\b/.test(document.body.innerText)`), false, 'texto basura en ' + v);
+    // segunda cuenta de Buffer: usa su propia clave, no admite repetidas y se puede quitar
+    assert.match(await js(`conectarBuffer('clave-repetida').then(() => '', (e) => e.message)`), /ya está conectada/);
+    await js(`(async () => { await conectarBuffer('segunda'); const r = G.cuentas[0].reels[1]; usarCuenta(G.cuentas[0].id); r.estado = 'elegido'; r.destinos = ['yt', 'tt']; r.fecha = new Date(Date.now() + 9e7).toISOString(); await programar([r]); ir('cuentas'); })()`);
+    assert.deepEqual(await js(`[D.reels[1].estado, G.canales.map((c) => c.id).join(), document.querySelectorAll('main .item .ok').length]`), ['programado', 'ig,tt,yt', 2]);
+    assert.equal(pedidos.find((p) => p.channelId === 'yt').metadata.youtube.type, 'short');
+    assert.equal((await acciones.leer()).claves.buffers.length, 2);
+    assert.match(await js(`quitarBuffer(claves.buffers[1]).then(() => '', (e) => e.message)`), /Cancélalos/);
+    await js(`(async () => { for (const c of G.cuentas) for (const r of c.reels) for (const e of Object.values(r.envios || {})) e.estado = 'publicado'; await quitarBuffer(claves.buffers[1]); })()`);
+    assert.deepEqual(await js('G.canales.map((c) => c.id)'), ['ig', 'tt']); assert.equal((await acciones.leer()).claves.buffers.length, 1);
     global.fetch = real;
     await js('guardar()');
     assert.equal((await acciones.leer()).datos.cuentas.length, 2); assert.ok(fs.existsSync(path.join(tmp, 'estudio', 'datos-antes-de-2.0.json')));

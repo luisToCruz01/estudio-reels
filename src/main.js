@@ -33,9 +33,11 @@ async function claves() {
     try { return [k, safeStorage.decryptString(Buffer.from(v, 'base64'))]; } catch { return [k, null]; }
   }));
 }
-async function clienteBuffer() {
-  const c = (await claves()).buffer;
-  if (!c) throw new Error('Falta conectar Buffer en la sección Cuentas.');
+// cada cuenta de Buffer guarda su clave aparte: buffer, buffer-ab12...
+const CLAVE = /^(buffer(-[a-z0-9]{1,12})?|gemini|whisper)$/;
+async function clienteBuffer(cual = 'buffer') {
+  const c = (await claves())[cual];
+  if (!c) throw new Error('Falta conectar esa cuenta de Buffer en la sección Cuentas.');
   return buffer.crear(c);
 }
 
@@ -45,7 +47,7 @@ const acciones = {
     const c = await claves(), datos = await leerJSON(dir('datos.json'));
     // antes de pasar los datos de la 1.x al formato con varias cuentas se guarda una copia
     if (datos && !datos.cuentas) await fs.copyFile(dir('datos.json'), dir('datos-antes-de-2.0.json')).catch(() => {});
-    return { datos, base: pathToFileURL(dir()).href, claves: { buffer: !!c.buffer, gemini: !!c.gemini, whisper: !!c.whisper }, version: app.getVersion() };
+    return { datos, base: pathToFileURL(dir()).href, claves: { buffers: Object.keys(c).filter((k) => /^buffer/.test(k)), gemini: !!c.gemini, whisper: !!c.whisper }, version: app.getVersion() };
   },
   guardar(datos) {
     cola = cola.catch(() => {}).then(async () => {
@@ -124,7 +126,7 @@ const acciones = {
     return destino;
   },
   async guardarClave(nombre, valor) {
-    if (!['buffer', 'gemini', 'whisper'].includes(nombre)) throw new Error('Clave desconocida');
+    if (!CLAVE.test(nombre)) throw new Error('Clave desconocida');
     const c = (await leerJSON(dir('claves.json'))) || {};
     if (valor) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error('El llavero de la computadora no está disponible y no puedo guardar la clave de forma segura.');
@@ -132,15 +134,15 @@ const acciones = {
     } else delete c[nombre];
     await escribir(dir('claves.json'), JSON.stringify(c));
   },
-  async canales() { return (await clienteBuffer()).canales(); },
-  async buscarCancion(canalId, texto) { return (await clienteBuffer()).buscarCancion(canalId, texto); },
+  async canales(cual) { return (await (await clienteBuffer(cual)).canales()).map((c) => ({ ...c, buffer: cual })); },
+  async buscarCancion(canal, texto) { return (await clienteBuffer(canal.buffer)).buscarCancion(canal.id, texto); },
   async enviar({ id, ...o }) {
-    const b = await clienteBuffer();
+    const b = await clienteBuffer(o.canal.buffer);
     const assetId = await b.subir(dir('salidas', idSeguro(id) + '.mp4'), o.canal.organizacion);
     return b.programar({ ...o, assetId });
   },
-  async cancelar(id) { return (await clienteBuffer()).cancelar(id); },
-  async publicaciones(canal) { return (await clienteBuffer()).publicaciones(canal); },
+  async cancelar(id, cual) { return (await clienteBuffer(cual)).cancelar(id); },
+  async publicaciones(canal) { return (await clienteBuffer(canal.buffer)).publicaciones(canal); },
   async sugerir(datos) {
     const c = (await claves()).gemini;
     if (!c) throw new Error('Falta la clave de Gemini en la sección Cuentas.');
